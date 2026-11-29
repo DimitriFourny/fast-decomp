@@ -30,6 +30,7 @@ mod session;
 mod sink;
 mod stats;
 mod strnames;
+mod structgroups;
 mod sys;
 mod text;
 mod typedecl;
@@ -66,11 +67,12 @@ pub use run::RunOptions;
 pub use schedule::{Pass, Schedule};
 pub use session::{Error, FuncInfo, FuncOptions, Options, SelectError, Selector, Session, load_image, open};
 pub use sink::{
-    DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, Sink, TYPES_FILE,
-    function_file, looks_like_export, with_header_lines,
+    DirSink, Entry, FileSink, GLOBALS_FILE, MemorySink, NullSink, PRELUDE_FILE, STRUCTS_FILE, Sink,
+    TYPES_FILE, function_file, looks_like_export, with_header_lines,
 };
 pub use stats::{ClassCounts, DataCounts, FuncStats, RunStats, Section, Stage, State, StringCounts};
 pub use strnames::{functions_from_source, source_of, write_reporters};
+pub use structgroups::{GroupMember, GroupRole, StructGroups};
 pub use sys::{peak_rss_bytes, process_cpu_nanos, release_free_memory, rss_now};
 pub use text::image_info;
 pub use vcalls::VcallCounts;

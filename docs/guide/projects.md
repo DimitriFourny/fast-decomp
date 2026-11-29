@@ -106,7 +106,10 @@ structure. The structure the analysis recovered for that value (`struct s_12c0_0
 `struct node`, in this function and, in an export or a session, in every function that shares
 it: accesses print as `list->key`, the ones your declaration does not describe keep their
 `f0x<offset>_<bits>` names, an access that overlaps a member without being it prints raw. A C++
-class of the program is named by declaring a structure with the class's name.
+class of the program is named by declaring a structure with the class's name. One anchor
+names a whole group of `structs.tsv` ([reading the output](reading-output.md)): the functions
+of a group share the merged structure, also where they touch different fields and only the
+object their callers pass connects them.
 
 Never write the analysis's names (`s_12c0_0`, `sub_12c0`) in records: they derive from addresses
 and are not stable.

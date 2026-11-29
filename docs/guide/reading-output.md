@@ -30,6 +30,7 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
  *   signature: void block(i64 a0@rdi)  [parameters at least these (code the analysis does not follow may also read rcx, rsi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7); result likely, forwarded from a callee, rax holds a value at every return that nothing sets for a caller and no known caller reads]
  *   summary: reads {rcx, rsi, rdi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7}; writes {rax, rdx, xmm0, xmm1, ymm0h, ymm1h, fpr0, fpr1, fpr2, fpr3, fpr4, fpr5, fpr6, fpr7, fpsw, fptw}; preserves {}
  * body: C (types and helpers: fd_prelude.h)
+ * structure group: struct s_c860_0 (likely: the first parameter of 37 functions, structs.tsv)
  */
 ```
 
@@ -56,7 +57,8 @@ code's), `library candidates (likely; the code of each):`
 none of them chosen), `debug info (pdb):` (the prototype the debug information gives), `source (likely, ...)`
 (the source file and lines its error messages name), `class:` (its role in a C++ class: a
 virtual slot, a constructor or destructor candidate), `strings:` and `globals:` it uses,
-`asserted (project):` (what your project states about it), diagnostics, and `virtual caller
+`asserted (project):` (what your project states about it), diagnostics, `structure group:`
+(the functions that share the structure of its first parameter, below) and `virtual caller
 (likely):` (call sites that may reach it through a vtable).
 
 ## Names in the text
@@ -215,6 +217,21 @@ is `struct Vehicle *this`, and the function is listed as `Vehicle::sub_1407bdee0
 `demangled` column of `index.tsv`; its identifier stays `sub_1407bdee0`. A free function that
 takes the class first looks the same in the machine code, hence "or a function taking one".
 
+A class without a virtual table has no name in the image, and nothing to anchor its methods
+to but the object they work on. A function whose first parameter is a recovered structure
+that other functions share says so in its header:
+` * structure group: struct s_1400e4cc0_0 (likely: the first parameter of 17 functions, structs.tsv)`.
+The group's name is a structure name of `types.h` (the merged structure's, or one `types.h`
+defines as it: the parameter in the text keeps the function's own name for it, and `types.h`
+says which structure that is). `; of this one by the objects its callers pass` marks a
+function whose own parameter has no structure (it reads one word, or only passes the pointer
+on) and whose callers all pass objects of the group; `; constructor-like: it only stores to
+the structure and returns it` a function that initialises the structure. `structs.tsv` lists
+every group with its functions: the methods of a plain class, or the functions of a C module
+around one `struct`. A group is `likely`: functions of a class and of a class it starts with
+(a base, a first member) can be in one group, and identical code that the linker folded
+belongs to every class it was written for.
+
 A variable that holds objects of several classes on different paths (a factory's result) is
 declared with their common base, `struct Wiper *v1`, or with no structure when the classes are
 unrelated; members the function has no view of through the base print by offset. A class's
@@ -285,7 +302,8 @@ address	size	name	state	file	c_name	demangled	short	source	source_file	source_li
 `strings.tsv` lists every string with the functions that use it (`referenced no` for text found
 by scanning that no code addresses directly), `globals.tsv` every global with its access widths
 and users, `xrefs.tsv` every reference from a function (`read`, `write`, `addr`, `call`, `tail`,
-`vcall`), `vtables.tsv`, `classes.tsv` and `methods.tsv` the C++ class model, `diagnostics.tsv`
+`vcall`), `vtables.tsv`, `classes.tsv` and `methods.tsv` the C++ class model, `structs.tsv` the
+groups of functions that share the structure of their first parameter, `diagnostics.tsv`
 what each stage could not do. [The command reference](../reference/CLI.md#data-files) gives
 every column. They are made for `grep`: `grep -P '\t"invalid header' strings.tsv` finds a
 message and the functions printing it.

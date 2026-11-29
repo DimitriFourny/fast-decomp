@@ -507,6 +507,9 @@ impl Resident {
         let output = worker.run(&self.session, id, work, Some(callees), data, &mut |_| {});
         let mut lines = String::new();
         let entry = self.session.program().function(id).entry().0;
+        if let Some(k) = self.kept.groups.member_of(id) {
+            self.kept.groups.header_line(&self.session, k, &mut lines);
+        }
         if self.session.class_index().roles(entry).next().is_some() {
             crate::vcalls::caller_lines(&self.session, entry, &mut lines);
         }

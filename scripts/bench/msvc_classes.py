@@ -5,7 +5,7 @@
 
 NAME is openttd, gzdoom or openrct2 (msvc_measure.MSVC_INPUTS); DIR is a fast-decomp export of
 the input without its PDB (`fast-decomp export EXE --out DIR --no-project`). Truth is the PDB:
-a member function's class is its prototype's. Four measures (CLASSES.md section 20):
+a member function's class is its prototype's. Five measures (CLASSES.md sections 18c and 18d):
 
 1. methods: every own member function by its class's kind (with a vtable, plain), its own kind
    (virtual: in a vftable of the PDB; constructor, destructor, static, other) and what the
@@ -18,7 +18,14 @@ a member function's class is its prototype's. Four measures (CLASSES.md section 
    right, a base of the declared class (weak, true), derived from it, unrelated, and where the
    prototype declares no class there.
 4. plain: the PDB's plain classes with at least three member functions in the program against
-   the export's groups of functions sharing one structure (`structure:` header lines).
+   the export's groups of functions sharing one structure (`structure group:` header lines).
+5. identity: the same from the texts alone (the unified structure of each function's first
+   parameter: its printed type through the aliases of `types.h`): per plain class, into how
+   many structures its member functions' first parameters fall and how many have none; per
+   structure that is the first parameter of at least three functions, whether those functions'
+   objects (a member function's class, else the type its first parameter points to in the
+   prototype) are one type and the types it starts with (bases, members at offset 0), or
+   unrelated ones. `--identity-only` prints this section alone.
 """
 
 import argparse
@@ -34,8 +41,9 @@ import msvcpe  # noqa: E402
 
 DECL = re.compile(r"^    ((?:struct |const |unsigned )*[\w]+ ?\**)\s*([\w\[\], *]+);")
 ASSIGN_CACHE = {}
-GROUP = re.compile(r"^ \* structure: (\w+), shared by (\d+) functions", re.M)
-ROLE = re.compile(r"^ \* structure: .*\[likely: (constructor|destructor)", re.M)
+GROUP = re.compile(r"^ \* structure group: struct (\w+) \(likely: the first parameter of (\d+) functions", re.M)
+ROLE = re.compile(r"^ \* structure group: .*; (constructor|destructor)-like", re.M)
+ALIAS = re.compile(r"^#define (s_\w+) (\w+)$", re.M)
 
 
 class Classes:
@@ -79,6 +87,171 @@ class Classes:
             return None
         n = n.rstrip("*& ").strip()
         return n if n in self.T.by_name and self.T.udt(self.T.by_name[n]) else None
+
+
+    def empty(self, cls):
+        """A class without data (an allocator, a comparator, `std::_Container_base0`)."""
+        ti = self.T.by_name.get(cls)
+        return bool(ti) and self.T.udt(ti) is not None and not self.T.members(ti)
+
+    def starts_with(self, cls, depth=0, empties=False):
+        """The normalized names of the types an object of the class starts with or contains as a
+        base: its bases with data (any offset) and its members at offset 0, transitively."""
+        key = ("starts", cls, empties)
+        if key in self._poly:
+            return self._poly[key]
+        out = set()
+        self._poly[key] = out
+        ti = self.T.by_name.get(cls)
+        if ti and depth < 16:
+            for off, t, _n, kind in self.T.members(ti):
+                if kind == "base" or (kind == "member" and off == 0):
+                    n = re.sub(r"\[\d*\]$", "", self.T.name(t)).strip()
+                    inner = self.T.by_name.get(n)
+                    if kind == "base" and inner and not self.T.members(inner) and not empties:
+                        continue  # an empty base (`std::_Container_base0`) is no object type
+                    out.add(no_const(n))
+                    out |= self.starts_with(n, depth + 1, empties)
+        return out
+
+    def same_object(self, a, b):
+        """Two object types that one structure may describe: one type, or one starts with the
+        other (`const` aside)."""
+        na, nb = no_const(a), no_const(b)
+        return na == nb or nb in self.starts_with(a) or na in self.starts_with(b)
+
+    def object_type(self, va):
+        """What the first argument slot of a function holds, by its prototype: (type name, how):
+        a member function's class; else the type the hidden result slot or the first parameter
+        points to. None when the prototype is unknown or the slot holds no pointer."""
+        p = None if self.truth.folded(va) else self.truth.proto(va)
+        if not p:
+            return None
+        if p["member"]:
+            return p["cls"]
+        t = p["ret"] if p["hidden_ret"] else p["args"][0] if p["args"] else None
+        if t is None:
+            return None
+        n = re.sub(r"\b(const|volatile)\b", "", self.T.name(t)).strip()
+        if p["hidden_ret"]:
+            return n
+        if not n.endswith(("*", "&")):
+            return None
+        n = n[:-1].strip()
+        return n if n and not n.endswith(("*", "&")) and n != "void" else None
+
+
+def no_const(name):
+    return M.norm_type(re.sub(r"\bconst\b", "", name))
+
+
+def template_of(name):
+    return name.split("<", 1)[0]
+
+
+def read_components(export):
+    """tag -> the unified structure it is declared as (`#define a b` of types.h; a `same
+    layout` alias names another structure's declaration, not its identity)."""
+    comp = {}
+    with open(os.path.join(export, "types.h"), encoding="utf8", errors="replace") as f:
+        for m in ALIAS.finditer(f.read()):
+            comp[m.group(1)] = m.group(2)
+    return comp
+
+
+def first_structure(rec, comp, c_to_class):
+    """The unified structure of a text's first parameter: ("struct", name), ("class", name) or
+    (None, None)."""
+    ps = params_of(rec.get("sig", ""))
+    if not ps:
+        return None, None
+    m = re.match(r"^struct (\w+) \*$", ps[0][0])
+    if not m:
+        return None, None
+    name = comp.get(m.group(1), m.group(1))
+    return ("class" if name in c_to_class else "struct"), name
+
+
+def identity(truth, cl, fd, own, first, ex, examples, label="mixed structure"):
+    """The measures of sections 4 and 5 for `first`: function -> the structure it is grouped by."""
+    out = collections.Counter()
+    # Per plain class.
+    by_class = collections.defaultdict(list)
+    for va, (want, kind, ck) in own.items():
+        if ck == "plain" and kind != "static" and va in fd and "sig" in fd[va]:
+            by_class[want].append(va)
+    hist = collections.Counter()
+    share = collections.Counter()
+    for c, vas in by_class.items():
+        if len(vas) < 3:
+            continue
+        out["plain classes with at least 3 printed member functions"] += 1
+        out["their member functions"] += len(vas)
+        groups = collections.Counter(first[v] for v in vas if v in first)
+        none = len(vas) - sum(groups.values())
+        out["with no structure as the first parameter"] += none
+        out["with a structure"] += len(vas) - none
+        k = len(groups)
+        hist["0" if k == 0 else "1" if k == 1 else "2" if k == 2 else "3-5" if k <= 5 else "6-10" if k <= 10 else "11+"] += 1
+        top = groups.most_common(1)[0][1] if groups else 0
+        out["in their class's largest structure"] += top
+        out["in a structure with at least 2 other functions of their class"] += sum(n for n in groups.values() if n >= 3)
+        f = top / len(vas)
+        share["0" if top == 0 else "<25%" if f < 0.25 else "25-50%" if f < 0.5 else "50-75%" if f < 0.75 else "75%+"] += 1
+    out["classes by the number of structures"] = dict(sorted(hist.items()))
+    out["classes by the largest structure's share of their functions"] = dict(sorted(share.items()))
+    # Per structure that is the first parameter of at least three functions.
+    by_struct = collections.defaultdict(list)
+    for va, name in first.items():
+        by_struct[name].append(va)
+    sizes = collections.Counter()
+    for name, vas in by_struct.items():
+        if len(vas) < 3:
+            continue
+        out["structures that are the first parameter of at least 3 functions"] += 1
+        out["functions in them"] += len(vas)
+        n = len(vas)
+        sizes["3-4" if n <= 4 else "5-9" if n <= 9 else "10-29" if n <= 29 else "30-99" if n <= 99 else "100+"] += 1
+        types = collections.Counter()
+        for v in vas:
+            t = cl.object_type(v) if v in truth.fn else None
+            if t is not None:
+                types[t] += 1
+        if not types:
+            out["structures: no function with a known object type"] += 1
+            continue
+        top = types.most_common(1)[0][0]
+        # A function of an empty class the leading type starts with (its allocator, its
+        # comparator: a base without data, at the object's address) works on that object.
+        inside = cl.starts_with(top, empties=True)
+        for t in [t for t in types if t != top and cl.empty(t) and no_const(t) in inside]:
+            del types[t]
+        # One object type: every function's type is one type T or starts with it (T is a
+        # base, or a member at offset 0, of each: the structure describes T).
+        shared = None
+        for t in types:
+            mine = cl.starts_with(t) | {no_const(t)}
+            shared = mine if shared is None else shared & mine
+        if shared:
+            out["structures of one object type (pure)"] += 1
+            out["functions in pure structures"] += len(vas)
+            continue
+        other = {t: k for t, k in types.items() if not cl.same_object(t, top)}
+        out["structures mixing unrelated object types"] += 1
+        out["functions in mixed structures"] += len(vas)
+        out["functions of unrelated types in mixed structures"] += sum(other.values())
+        one_template = len({template_of(t) for t in types}) == 1
+        folded = any(v in truth.fn and truth.folded(v) for v in vas)
+        out["mixed: instances of one template only"] += one_template
+        out["mixed: with a function that identical-code folding shares between several names"] += folded
+        out["mixed: neither"] += not one_template and not folded
+        if len(ex[label]) < examples:
+            ex[label].append(f"{name} ({len(vas)} functions): {top[:60]} x{types[top]}; unrelated: " + ", ".join(
+                f"{t[:60]} x{k}" for t, k in sorted(other.items(), key=lambda kv: -kv[1])[:3]))
+    known = out["structures of one object type (pure)"] + out["structures mixing unrelated object types"]
+    out["mixed, percent of the structures with a known object type"] = round(100 * out["structures mixing unrelated object types"] / known, 2) if known else None
+    out["structures by their number of functions"] = dict(sorted(sizes.items()))
+    return dict(out)
 
 
 def method_kind(truth, cl, va):
@@ -209,6 +382,7 @@ def main():
     ap.add_argument("--corpus", default=os.environ.get("FD_CORPUS"))
     ap.add_argument("--json")
     ap.add_argument("--examples", type=int, default=12)
+    ap.add_argument("--identity-only", action="store_true")
     args = ap.parse_args()
     if not args.corpus:
         sys.exit("msvc_classes: set --corpus/FD_CORPUS")
@@ -231,6 +405,16 @@ def main():
     methods = collections.Counter()
     own = {}
     group_of = {}
+    role_of = {}
+    for va in fd:
+        if va in files:
+            head = header_of(args.export, files[va])
+            g = GROUP.search(head)
+            if g:
+                group_of[va] = g.group(1)
+                r = ROLE.search(head)
+                if r:
+                    role_of[va] = r.group(1)
     for va, (fn, cat) in truth.fn.items():
         if cat != "own":
             continue
@@ -251,15 +435,29 @@ def main():
                 cl.relation(got, want), "wrong class")
             if state == "wrong class" and len(ex["wrong class"]) < args.examples:
                 ex["wrong class"].append(f"{va:#x} {fn.name}: {got}")
-            head = header_of(args.export, files[va]) if va in files else ""
-            g = GROUP.search(head)
-            if g:
-                group_of[va] = g.group(1)
+            if va in group_of:
                 methods[f"{ck} | {kind} | in a structure's group"] += 1
         methods[f"{ck} | {kind} | {state}"] += 1
         methods[f"{ck} | all | {state}"] += 1
         methods[f"all | all | {state}"] += 1
     res["methods"] = dict(sorted(methods.items()))
+    comp = read_components(args.export)
+    first = {}
+    for va, rec in fd.items():
+        kind, name = first_structure(rec, comp, c_to_class)
+        if kind == "struct":
+            first[va] = name
+    res["identity"] = identity(truth, cl, fd, own, first, ex, args.examples)
+    res["plain"] = identity(truth, cl, fd, own, group_of, ex, args.examples, "mixed group")
+    roles = collections.Counter()
+    for va, role in role_of.items():
+        kind = method_kind(truth, cl, va) if va in truth.fn and truth.proto(va) else "no prototype"
+        roles[f"{role}-like | {kind}"] += 1
+    res["plain"]["roles"] = dict(sorted(roles.items()))
+    if args.identity_only:
+        print(json.dumps({"name": args.name, "identity": res["identity"], "plain": res["plain"],
+                          "examples": {k: ex.get(k, []) for k in ("mixed structure", "mixed group")}}, indent=1))
+        return
 
     # 2. Call sites of own non-static member functions.
     sites = collections.Counter()
@@ -369,58 +567,6 @@ def main():
                                 wrong_percent=round(100 * (tot["derived"] + tot["unrelated"]) / comparable, 2) if comparable else None,
                                 unrelated_percent=round(100 * tot["unrelated"] / comparable, 2) if comparable else None)
 
-    # 4. Plain classes against the groups of functions sharing a structure.
-    by_class = collections.defaultdict(list)
-    for va, (want, kind, ck) in own.items():
-        if ck == "plain" and kind != "static" and va in fd:
-            by_class[want].append(va)
-    by_group = collections.defaultdict(list)
-    for va, g in group_of.items():
-        by_group[g].append(va)
-    plain = collections.Counter()
-    plain["plain classes with at least 3 printed member functions"] = 0
-    covered = total = 0
-    for c, vas in by_class.items():
-        if len(vas) < 3:
-            continue
-        plain["plain classes with at least 3 printed member functions"] += 1
-        groups = collections.Counter(group_of[v] for v in vas if v in group_of)
-        total += len(vas)
-        if not groups:
-            plain["classes with no group"] += 1
-            continue
-        g, n = groups.most_common(1)[0]
-        covered += n
-        plain["classes with a group"] += 1
-        plain["classes whose functions are in one group only"] += len(groups) == 1
-        if 2 * n >= len(vas):
-            plain["classes with at least half of their functions in one group"] += 1
-    plain["member functions of those classes"] = total
-    plain["of them in their class's largest group (coverage)"] = covered
-    mixed = pure = 0
-    for g, vas in by_group.items():
-        classes = collections.Counter(own[v][0] if v in own else None for v in vas)
-        top, n = classes.most_common(1)[0]
-        related = sum(k for c2, k in classes.items()
-                      if c2 is not None and top is not None and cl.relation(c2, top) != "unrelated")
-        if top is None:
-            # Free functions taking one structure (a C-style interface): no class to compare.
-            plain["groups of free functions only (not compared)"] += all(c2 is None for c2 in classes)
-            if not all(c2 is None for c2 in classes):
-                mixed += 1
-            continue
-        if related == len(vas):
-            pure += 1
-        else:
-            mixed += 1
-            if len(ex["mixed group"]) < args.examples:
-                ex["mixed group"].append(f"{g}: " + ", ".join(f"{c2} x{k}" for c2, k in classes.most_common(4)))
-        plain["functions in groups led by a class"] += len(vas)
-        plain["of them of the leading class or one related to it (purity)"] += related
-    plain["groups"] = len(by_group)
-    plain["groups of one class and its bases or derived classes"] = pure
-    plain["groups mixing unrelated classes or free functions"] = mixed
-    res["plain"] = dict(plain)
     res["examples"] = dict(ex)
     if args.json:
         with open(args.json, "w") as f:

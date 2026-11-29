@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, VecDeque};
 use fd_core::Va;
 use rayon::prelude::*;
 
-use super::{Kind, Link, RESULT_SLOT, Tag, TypeShape, Types};
+use super::{Kind, Link, ObjectKey, ObjectPass, RESULT_SLOT, Tag, TypeShape, Types};
 
 /// What one function contributes, kept until the end of the run (compact, owned).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +32,9 @@ pub struct TypeRecord {
     pub fields: Vec<RecordedField>,
     pub merges: Vec<(Tag, Tag)>,
     pub links: Vec<Link>,
+    pub passes: Vec<ObjectPass>,
+    /// `Types::first_role`.
+    pub first_role: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,7 +49,11 @@ pub struct RecordedField {
 impl TypeRecord {
     /// The record of a function's type facts; `None` when it has no structure at all.
     pub fn of(types: &Types) -> Option<TypeRecord> {
-        if types.views.is_empty() && types.merges.is_empty() && types.links.is_empty() {
+        if types.views.is_empty()
+            && types.merges.is_empty()
+            && types.links.is_empty()
+            && types.passes.is_empty()
+        {
             return None;
         }
         let mut record = TypeRecord {
@@ -54,6 +61,8 @@ impl TypeRecord {
             fields: Vec::with_capacity(types.fields.len()),
             merges: types.merges.clone(),
             links: types.links.clone(),
+            passes: types.passes.clone(),
+            first_role: types.first_role,
         };
         for view in &types.views {
             let fields = types.view_fields(view);
@@ -103,6 +112,12 @@ pub struct TypeTable {
     pub structs: Vec<MergedStruct>,
     pub fields: Vec<MergedField>,
     pub aliases: Vec<Tag>,
+    /// (tag, the name of its group), sorted by tag, for the tags that are not their group's
+    /// name: the tags that name one object type by direct evidence (TYPES.md section 3b).
+    pub groups: Vec<(Tag, Tag)>,
+    /// The functions whose first parameter has no structure of its own and whose callers all
+    /// pass objects of one group there (its name), by address.
+    pub by_callers: Vec<(Va, Tag)>,
     pub stats: UnifyStats,
 }
 
@@ -122,11 +137,19 @@ pub struct UnifyStats {
     pub refused: u32,
     /// Candidate pairs refused because they would make two classes one structure.
     pub refused_classes: u32,
+    /// Pairs of callees that receive one global object or one member object as their first
+    /// argument (merged without a field in common).
+    pub object_pairs: u32,
 }
 
 impl TypeTable {
     pub fn struct_fields(&self, s: &MergedStruct) -> &[MergedField] {
         self.fields.get(s.fields.0 as usize..(s.fields.0 + s.fields.1) as usize).unwrap_or(&[])
+    }
+
+    /// The name of the group of `tag` (itself when it is alone or names its group).
+    pub fn group(&self, tag: Tag) -> Tag {
+        self.groups.binary_search_by_key(&tag, |g| g.0).map_or(tag, |at| self.groups[at].1)
     }
 
     pub fn struct_aliases(&self, s: &MergedStruct) -> &[Tag] {
@@ -153,8 +176,30 @@ impl CompField {
     }
 }
 
-/// What a chunk of records contributes before the merge: tags, candidate pairs, views.
-type Contribution = (Vec<Tag>, Vec<(Tag, Tag)>, u64);
+/// What a chunk of records contributes before the merge: tags, candidate pairs, views, the
+/// objects passed as first arguments.
+type Contribution = (Vec<Tag>, Vec<(Tag, Tag)>, u64, Vec<Pass>);
+
+/// An object passed as the first argument of `callee`, whose first parameter has the structure
+/// `tag` (or none).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pass {
+    key: Key,
+    tag: Tag,
+    callee: Va,
+}
+
+/// [`ObjectKey`] for the whole program: a frame object is one function's (its record's).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Frame(u32, i32),
+    Global(Va),
+    Member(Tag, u32),
+    Struct(Tag),
+}
+
+/// Rounds of the member objects' pairs (a merge can make two member objects one).
+const MEMBER_ROUNDS: usize = 4;
 
 /// Records per task of the parallel parts (their results are put together in record order).
 const CHUNK: usize = 2048;
@@ -184,9 +229,24 @@ pub fn unify_classes<'r>(
     // Every tag, sorted and distinct; the candidate pairs (sorted below).
     let parts: Vec<Contribution> = records
         .par_chunks(CHUNK)
-        .map(|chunk| {
+        .enumerate()
+        .map(|(c, chunk)| {
             let (mut tags, mut candidates, mut views) = (Vec::new(), Vec::new(), 0u64);
-            for r in chunk {
+            let mut passes = Vec::new();
+            for (k, r) in chunk.iter().enumerate() {
+                for pass in &r.passes {
+                    let key = match pass.key {
+                        ObjectKey::Frame(offset) => Key::Frame((c * CHUNK + k) as u32, offset),
+                        ObjectKey::Global(va) => Key::Global(va),
+                        ObjectKey::Member { tag, offset } => Key::Member(tag, offset),
+                        ObjectKey::Struct(tag) => Key::Struct(tag),
+                    };
+                    let tag = shape_of(pass.callee).map_or(Tag::NONE, |shape| shape.tag(0));
+                    if !tag.is_none() {
+                        tags.push(tag);
+                    }
+                    passes.push(Pass { key, tag, callee: pass.callee });
+                }
                 tags.extend(r.views.iter().map(|v| v.0));
                 tags.extend(r.fields.iter().map(|f| f.pointee).filter(|t| !t.is_none()));
                 candidates.extend(r.merges.iter().copied());
@@ -203,16 +263,35 @@ pub fn unify_classes<'r>(
                     }
                 }
             }
-            (tags, candidates, views)
+            (tags, candidates, views, passes)
         })
         .collect();
     let mut tags: Vec<Tag> = Vec::new();
     let mut candidates: Vec<(Tag, Tag)> = Vec::new();
-    for (t, c, views) in parts {
+    let mut passes: Vec<Pass> = Vec::new();
+    for (t, c, views, p) in parts {
         tags.extend(t);
         candidates.extend(c);
+        passes.extend(p);
         stats.views += views;
     }
+    passes.par_sort_unstable();
+    passes.dedup();
+    // Two callees that receive one global object: one structure (the object is the evidence:
+    // their layouts need no field in common). Not so one object of a frame: a slot holds
+    // different objects over time, and arrays (measured in TYPES.md section 3b).
+    let mut objects: Vec<(Tag, Tag)> = Vec::new();
+    for group in passes.chunk_by(|a, b| a.key == b.key) {
+        if !matches!(group[0].key, Key::Global(_)) {
+            continue;
+        }
+        let mut typed = group.iter().map(|p| p.tag).filter(|t| !t.is_none());
+        let Some(first) = typed.next() else { continue };
+        objects.extend(typed.filter(|&t| t != first).map(|tag| (first, tag)));
+    }
+    objects.sort_unstable();
+    objects.dedup();
+    stats.object_pairs = objects.len() as u32;
     for &(a, b) in &candidates {
         tags.push(a);
         tags.push(b);
@@ -279,9 +358,11 @@ pub fn unify_classes<'r>(
     // The candidates in a fixed order, then the pointer fields their merges connect.
     candidates.sort_unstable();
     candidates.dedup();
-    // (tag, tag, from a pointer field): what one field points to needs no field in common.
+    // (tag, tag, from a pointer field or one object): what one field points to, and what one
+    // object is, need no field in common.
     let mut queue: VecDeque<(u32, u32, bool)> =
         candidates.iter().map(|&(a, b)| (index(a), index(b), false)).collect();
+    queue.extend(objects.iter().map(|&(a, b)| (index(a), index(b), true)));
     let mut parent: Vec<u32> = (0..tags.len() as u32).collect();
     // Per component (at its root): its class tag, if it has one. Two classes are never one
     // structure (a derived class contains its base, CLASSES.md part 2); a component with a class
@@ -291,56 +372,105 @@ pub fn unify_classes<'r>(
         .enumerate()
         .map(|(i, t)| if t.class_id().is_some() { i as u32 } else { NO_TAG })
         .collect();
-    while let Some((a, b, field)) = queue.pop_front() {
-        if a == NO_TAG || b == NO_TAG {
-            continue;
+    // The groups: tags that one object connects directly, a subset of the merges (see
+    // `direct`).
+    let mut group: Vec<u32> = (0..tags.len() as u32).collect();
+    let join = |group: &mut Vec<u32>, a: u32, b: u32| {
+        let (ga, gb) = (super::infer::find(group, a), super::infer::find(group, b));
+        if ga != gb {
+            group[ga.max(gb) as usize] = ga.min(gb);
         }
-        let (ra, rb) = (super::infer::find(&mut parent, a), super::infer::find(&mut parent, b));
-        if ra == rb {
-            continue;
-        }
-        // Into the larger map; ties by index, so the result does not depend on the platform.
-        let (big, small) = match maps[ra as usize].len().cmp(&maps[rb as usize].len()) {
-            core::cmp::Ordering::Greater => (ra, rb),
-            core::cmp::Ordering::Less => (rb, ra),
-            core::cmp::Ordering::Equal if ra < rb => (ra, rb),
-            core::cmp::Ordering::Equal => (rb, ra),
-        };
-        let (cb, cs) = (class[big as usize], class[small as usize]);
-        if cb != NO_TAG && cs != NO_TAG {
-            stats.refused_classes += 1;
-            continue;
-        }
-        // A structure reaching beyond a class's layout is not the class's.
-        let beyond = |class: u32, other: u32| {
-            class != NO_TAG && {
-                let end = class_end[class as usize];
-                let from = u32::try_from(end.saturating_sub(15)).unwrap_or(u32::MAX);
-                !maps[other as usize].scan_from(from, |f| f.end() <= end)
+    };
+    let mut round = 0;
+    loop {
+        let merged = stats.merged;
+        while let Some((a, b, field)) = queue.pop_front() {
+            if a == NO_TAG || b == NO_TAG {
+                continue;
             }
-        };
-        if beyond(cb, small) || beyond(cs, big) {
-            stats.refused += 1;
-            continue;
-        }
-        if !compatible(&maps[big as usize], &maps[small as usize])
-            || !(field || common(&maps[big as usize], &maps[small as usize]))
-        {
-            stats.refused += 1;
-            continue;
-        }
-        stats.merged += 1;
-        let moved = core::mem::take(&mut maps[small as usize]);
-        let target = &mut maps[big as usize];
-        moved.for_each(|f| {
-            // Pointer fields at the same place point to one structure.
-            if let Some((x, y)) = target.absorb(f) {
-                queue.push_back((x, y, true));
+            let (ra, rb) = (super::infer::find(&mut parent, a), super::infer::find(&mut parent, b));
+            let direct = direct(tags[a as usize], tags[b as usize]);
+            if ra == rb {
+                if direct {
+                    join(&mut group, a, b);
+                }
+                continue;
             }
-        });
-        parent[small as usize] = big;
-        least[big as usize] = least[big as usize].min(least[small as usize]);
-        class[big as usize] = cb.min(cs);
+            // Into the larger map; ties by index, so the result does not depend on the platform.
+            let (big, small) = match maps[ra as usize].len().cmp(&maps[rb as usize].len()) {
+                core::cmp::Ordering::Greater => (ra, rb),
+                core::cmp::Ordering::Less => (rb, ra),
+                core::cmp::Ordering::Equal if ra < rb => (ra, rb),
+                core::cmp::Ordering::Equal => (rb, ra),
+            };
+            let (cb, cs) = (class[big as usize], class[small as usize]);
+            if cb != NO_TAG && cs != NO_TAG {
+                stats.refused_classes += 1;
+                continue;
+            }
+            // A structure reaching beyond a class's layout is not the class's.
+            let beyond = |class: u32, other: u32| {
+                class != NO_TAG && {
+                    let end = class_end[class as usize];
+                    let from = u32::try_from(end.saturating_sub(15)).unwrap_or(u32::MAX);
+                    !maps[other as usize].scan_from(from, |f| f.end() <= end)
+                }
+            };
+            if beyond(cb, small) || beyond(cs, big) {
+                stats.refused += 1;
+                continue;
+            }
+            if !compatible(&maps[big as usize], &maps[small as usize])
+                || !(field || common(&maps[big as usize], &maps[small as usize]))
+            {
+                stats.refused += 1;
+                continue;
+            }
+            stats.merged += 1;
+            if direct {
+                join(&mut group, a, b);
+            }
+            let moved = core::mem::take(&mut maps[small as usize]);
+            let target = &mut maps[big as usize];
+            moved.for_each(|f| {
+                // Pointer fields at the same place point to one structure.
+                if let Some((x, y)) = target.absorb(f) {
+                    queue.push_back((x, y, true));
+                }
+            });
+            parent[small as usize] = big;
+            least[big as usize] = least[big as usize].min(least[small as usize]);
+            class[big as usize] = cb.min(cs);
+        }
+        // Two callees that receive one member object (the object at one offset of one
+        // structure, as the merges so far have it).
+        round += 1;
+        if round > MEMBER_ROUNDS || (round > 1 && stats.merged == merged) {
+            break;
+        }
+        // (the structure the object is in, its offset, the callee's tag.)
+        let mut members: Vec<(u32, u32, u32)> = passes
+            .iter()
+            .filter_map(|p| match p.key {
+                Key::Member(tag, offset) if !p.tag.is_none() => {
+                    let (owner, callee) = (index(tag), index(p.tag));
+                    (owner != NO_TAG && callee != NO_TAG)
+                        .then(|| (super::infer::find(&mut parent, owner), offset, callee))
+                }
+                _ => None,
+            })
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        for group in members.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            for other in &group[1..] {
+                queue.push_back((group[0].2, other.2, true));
+                stats.object_pairs += u32::from(round == 1);
+            }
+        }
+        if queue.is_empty() {
+            break;
+        }
     }
     for (root, &c) in class.iter().enumerate() {
         if c != NO_TAG && super::infer::find(&mut parent, root as u32) == root as u32 {
@@ -359,6 +489,17 @@ pub fn unify_classes<'r>(
         struct_of[root as usize] = table.structs.len() as u32;
         table.structs.push(MergedStruct { tag: tags[name as usize], aliases: (0, 0), fields: (0, 0) });
     }
+    let groups: Vec<u32> = (0..tags.len() as u32).map(|i| super::infer::find(&mut group, i)).collect();
+    table.groups = groups
+        .iter()
+        .enumerate()
+        .filter(|&(i, &g)| g != i as u32)
+        .map(|(i, &g)| (tags[i], tags[g as usize]))
+        .collect();
+    table.by_callers = by_callers(&passes, &index, &roots, &groups)
+        .into_iter()
+        .map(|(va, g)| (va, tags[g as usize]))
+        .collect();
     let mut members: Vec<(u32, u32)> =
         roots.iter().enumerate().map(|(i, &r)| (struct_of[r as usize], i as u32)).collect();
     members.par_sort_unstable();
@@ -395,6 +536,65 @@ pub fn unify_classes<'r>(
     table
 }
 
+/// The functions whose first parameter has no structure of its own, with the one structure
+/// (an index into the table's structures) of the objects their callers pass there: what a
+/// pointer with a structure points to, or an object (of a frame, a global, a member object)
+/// that the callees with a structure there all give one structure. A function that receives
+/// objects of two structures is in none.
+fn by_callers(passes: &[Pass], index: &impl Fn(Tag) -> u32, roots: &[u32], groups: &[u32]) -> Vec<(Va, u32)> {
+    let of = |tag: Tag, list: &[u32]| {
+        let i = index(tag) as usize;
+        list.get(i).copied()
+    };
+    let root_of = |tag: Tag| of(tag, groups);
+    // (callee, the structure of an object it receives).
+    let mut evidence: Vec<(Va, u32)> = Vec::new();
+    // (the object: kind, two numbers; the callee's structure or none; the callee).
+    let mut objects: Vec<((u8, u64, u64), u32, Va)> = Vec::new();
+    for p in passes {
+        let typed = if p.tag.is_none() { Some(NO_TAG) } else { root_of(p.tag) };
+        let Some(typed) = typed else { continue };
+        let object = match p.key {
+            Key::Frame(record, offset) => (0, u64::from(record), offset as u32 as u64),
+            Key::Global(va) => (1, va.0, 0),
+            Key::Member(tag, offset) => match of(tag, roots) {
+                Some(root) => (2, u64::from(root), u64::from(offset)),
+                None => continue,
+            },
+            Key::Struct(tag) => {
+                if let (true, Some(root)) = (p.tag.is_none(), root_of(tag)) {
+                    evidence.push((p.callee, root));
+                }
+                continue;
+            }
+        };
+        objects.push((object, typed, p.callee));
+    }
+    objects.sort_unstable();
+    objects.dedup();
+    for group in objects.chunk_by(|a, b| a.0 == b.0) {
+        // Sorted: the callees with a structure first.
+        let first = group[0].1;
+        if first == NO_TAG || group.iter().any(|g| g.1 != NO_TAG && g.1 != first) {
+            continue;
+        }
+        evidence.extend(group.iter().filter(|g| g.1 == NO_TAG).map(|g| (g.2, first)));
+    }
+    evidence.sort_unstable();
+    evidence.dedup();
+    evidence.chunk_by(|a, b| a.0 == b.0).filter(|group| group.len() == 1).map(|group| group[0]).collect()
+}
+
+/// A merged pair that names one object type by direct evidence: both tags are structures of
+/// parameters (an object passed on from parameter to parameter, two callees receiving one
+/// object). A structure of a local value (loaded from memory, a call's result, a join of
+/// several values) holds whatever the function's value classes put together: its merges make
+/// layouts, not groups.
+fn direct(a: Tag, b: Tag) -> bool {
+    let parameter = |t: Tag| t.is_local() && t.index() < Tag::RESULT_INDEX;
+    parameter(a) && parameter(b)
+}
+
 /// Sorts a field list and merges the entries of one place.
 fn normalize(list: &mut Vec<CompField>) {
     list.sort_unstable_by_key(|f| (f.offset, f.bits, f.pointee));
@@ -428,6 +628,7 @@ fn combine(g: &mut CompField, f: &CompField) {
 
 /// The fields of one component during the merge: a sorted list while small, an ordered map
 /// once large (most components have a few fields; a map per component would cost a node each).
+#[derive(Clone)]
 enum Fields {
     List(Vec<CompField>),
     Map(BTreeMap<(u32, u16), CompField>),

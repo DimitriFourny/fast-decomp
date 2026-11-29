@@ -348,7 +348,9 @@ def record_layout(dies, name):
     return None
 
 
-FIELD = re.compile(r'^\s+uint(\d+)_t (field_0x([0-9a-f]+)(?:_\d+)?|\w+);')
+# A recovered field: `uint32_t f0x10_32;`, with a float member `union { uint64_t f0x20_64; double
+# f0x20_f64; };` (the older spelling `field_0x10` is still read).
+FIELD = re.compile(r'^\s+(?:union \{ )?uint(\d+)_t (?:field_0x|f0x)([0-9a-f]+)(?:_\d+)?;')
 
 
 def read_types_h(path):
@@ -367,8 +369,10 @@ def read_types_h(path):
             cur = None
             continue
         m = FIELD.match(line)
-        if cur and m and m.group(3):
-            structs[cur].append((int(m.group(3), 16), int(m.group(1)) // 8))
+        if cur and m:
+            field = (int(m.group(2), 16), int(m.group(1)) // 8)
+            if field not in structs[cur]:
+                structs[cur].append(field)
     return structs, aliases
 
 

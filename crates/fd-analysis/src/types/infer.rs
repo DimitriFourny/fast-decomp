@@ -8,11 +8,13 @@
 //! the same object) and backward (`p + 8` used as a pointer makes `p` one) to a fixpoint, and
 //! `shapes` groups the accesses through each pointer class into a structure view.
 
+use fd_core::Va;
 use fd_ir::{AbiDesc, Function, Inst, IntCC, Op};
 
 use super::shapes::{self, Access};
 use super::{
-    CType, CallKinds, Kind, Link, ProtoTypes, RESULT_SLOT, Tag, TypeContext, TypeShape, Types, ValueType,
+    CType, CallKinds, Kind, Link, ObjectKey, ObjectPass, ProtoTypes, RESULT_SLOT, Tag, TypeContext,
+    TypeShape, Types, ValueType,
 };
 use crate::interface::{
     Callee, CalleeKind, Evidence, Interface, InterfaceContext, Loc, ParamShape, ResultKind, Summary,
@@ -206,8 +208,9 @@ pub fn analyze_types(
     outputs(func, abi, interface, s, out);
     flow_result(ctx, s, out);
     call_kinds(func, abi, interface, s, out);
-    shape(func, abi, interface, s, out, summary);
+    out.first_role = shape(func, abi, interface, s, out, summary);
     links(func, abi, interface, s, out);
+    passes(func, abi, ctx, interface, s, out);
     drop(_t);
     let _t = fd_core::phase!("types.flow");
     super::flow::record(func, abi, ctx, interface, s, out, &mut summary.types);
@@ -1152,9 +1155,10 @@ fn shape(
     s: &mut TypeScratch,
     out: &Types,
     summary: &mut Summary,
-) {
+) -> u8 {
     let _ = (func, s);
     let mut shape = TypeShape::default();
+    let mut first = 0;
     for (param, vt) in interface.params.iter().zip(&out.params) {
         let Loc::Reg(reg) = param.loc else { continue };
         let Some(slot) = ParamShape::slot_of(abi, reg) else { continue };
@@ -1168,6 +1172,15 @@ fn shape(
         if let (Some(view), Some(tag)) = (vt.pointee, shape.tags.get_mut(slot)) {
             *tag = out.views.get(view as usize).map_or(Tag::NONE, |v| v.tag);
         }
+        if let (0, Some(view)) = (slot, vt.pointee.and_then(|v| out.views.get(v as usize))) {
+            let fields = out.view_fields(view);
+            if fields.len() >= 2 && fields.iter().all(|f| f.written && !f.read) {
+                first |= super::FIRST_WRITE_ONLY;
+            }
+            if out.result.pointee == vt.pointee && interface.result.shape.kind == ResultKind::Value {
+                first |= super::FIRST_RETURNED;
+            }
+        }
     }
     if interface.result.shape.kind == ResultKind::Value {
         shape.result = out.result.kind;
@@ -1178,6 +1191,7 @@ fn shape(
         }
     }
     summary.types = shape;
+    first
 }
 
 /// The connections the whole-program pass resolves: structures passed to, or returned by, a
@@ -1210,6 +1224,70 @@ fn links(func: &Function, abi: &AbiDesc, interface: &Interface, s: &mut TypeScra
     }
     out.links.sort_unstable();
     out.links.dedup();
+}
+
+/// Fields of a structure are below 1 MiB (`shapes.rs`); so are the member objects named here.
+const MAX_MEMBER_OFFSET: i64 = 1 << 20;
+
+/// The objects passed as the first argument of direct calls of functions of the image
+/// ([`ObjectPass`]): an object of the frame, a member object of a structure, a global object,
+/// or what a pointer with a structure points to when the callee's parameter has none.
+fn passes(
+    func: &Function,
+    abi: &AbiDesc,
+    ctx: &TypeContext,
+    interface: &Interface,
+    s: &mut TypeScratch,
+    out: &mut Types,
+) {
+    for call in &interface.calls {
+        let (Some(callee), CalleeKind::Summary | CalleeKind::Unknown) = (call.target, call.callee) else {
+            continue;
+        };
+        let first = interface.call_args(call).iter().find_map(|arg| match (arg.loc, arg.value) {
+            (Loc::Reg(reg), Some(value)) if ParamShape::slot_of(abi, reg) == Some(0) => Some(value),
+            _ => None,
+        });
+        let Some(value) = first.filter(|&v| func.ty(v).bits() == 64) else { continue };
+        // (A member object of a class is named by the class; a library record has none.)
+        let tag_of = |s: &mut TypeScratch, v: Inst| {
+            let root = s.find(v);
+            let view = s.shapes.view_of(root)?;
+            out.views.get(view as usize).map(|v| v.tag).filter(|t| t.record().is_none())
+        };
+        let key = if let Some(address) = func.const_u64(value) {
+            let materialised = ctx.address.is_some_and(|is| is(func.inst_va(value), address));
+            materialised.then_some(ObjectKey::Global(Va(address)))
+        } else {
+            match super::vcalls::constant_offset(func, value) {
+                Some((base, offset)) if func.op(base) == Op::EntryReg && func.inst(base).reg() == abi.sp => {
+                    i32::try_from(offset).ok().filter(|&o| o < 0).map(ObjectKey::Frame)
+                }
+                Some((base, offset)) if offset != 0 => (0..MAX_MEMBER_OFFSET)
+                    .contains(&offset)
+                    .then(|| tag_of(s, base))
+                    .flatten()
+                    .map(|tag| ObjectKey::Member { tag, offset: offset as u32 }),
+                _ => {
+                    // Where the callee's parameter has a structure, `merges` has the pair.
+                    let known = s
+                        .call_shapes
+                        .binary_search_by_key(&call.call, |c| c.0)
+                        .is_ok_and(|i| !s.call_shapes[i].1.tag(0).is_none());
+                    if known {
+                        None
+                    } else {
+                        tag_of(s, value).filter(|t| t.is_local()).map(ObjectKey::Struct)
+                    }
+                }
+            }
+        };
+        if let Some(key) = key {
+            out.passes.push(ObjectPass { key, callee });
+        }
+    }
+    out.passes.sort_unstable();
+    out.passes.dedup();
 }
 
 /// A truncation of `entry` to `bits` bits (the narrow parameter's own value).

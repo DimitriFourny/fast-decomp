@@ -76,6 +76,8 @@ pub(crate) struct Kept {
     pub components: rustc_hash::FxHashMap<Tag, u32>,
     /// What the project's pass printed again, with which tags.
     pub user_tags: Vec<(FuncId, Vec<(Tag, RecordId)>)>,
+    /// The groups of functions by the structure of their first parameter.
+    pub groups: crate::structgroups::StructGroups,
 }
 
 /// Tag → component of the structure merge (aliases included).
@@ -938,6 +940,25 @@ impl Session {
             let class_size = |c: u32| self.class_index().get(fd_classes::ClassId(c)).and_then(|k| k.size);
             let table = unify_classes(all_types, shape_of, class_size);
             let components = if keep { components_of(&table) } else { Default::default() };
+            // The functions that share the structure of their first parameter.
+            let groups = if takes_types || keep {
+                let _t = fd_core::phase!("run.groups");
+                let view = crate::structgroups::FunctionView {
+                    tag: &|id: FuncId| {
+                        summaries.get(id.index()).and_then(|s| s.get()).map_or(Tag::NONE, |s| s.types.tag(0))
+                    },
+                    role: &|id: FuncId| {
+                        type_records.get(id.index()).and_then(OnceLock::get).map_or(0, |r| r.first_role)
+                    },
+                    in_class: &|id: FuncId| {
+                        self.class_index().roles(self.program().function(id).entry().0).next().is_some()
+                            || flow_methods.binary_search_by_key(&id.as_u32(), |m| m.0).is_ok()
+                    },
+                };
+                crate::structgroups::groups(self, &table, &view)
+            } else {
+                Default::default()
+            };
             let project_reruns = if with_project {
                 let _t = fd_core::phase!("run.project");
                 project_reruns(&table, &type_records, &rerun_types, &rerun_ids, &user_out)
@@ -977,7 +998,7 @@ impl Session {
             let unify_stats = table.stats;
             drop(table);
             drop(t);
-            (declarations, layouts, unify_stats, unify_clock.elapsed(), project_reruns, components)
+            (declarations, layouts, unify_stats, unify_clock.elapsed(), project_reruns, components, groups)
         };
         let mut caller_lines: Vec<(usize, String)> = Vec::new();
         let rest = |stats: &mut RunStats| {
@@ -1053,8 +1074,10 @@ impl Session {
             }
             entries
         };
-        let ((mut declarations, layouts, unify_stats, unify_time, project_reruns, components), mut entries) =
-            self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
+        let (
+            (mut declarations, layouts, unify_stats, unify_time, project_reruns, components, groups),
+            mut entries,
+        ) = self.pool().install(|| rayon::join(merge_types, || rest(&mut stats)));
         // The project's pass: the functions that share an anchored structure the whole-program
         // merge found, and whose text did not print it, are printed again with it.
         if with_project {
@@ -1117,11 +1140,33 @@ impl Session {
             sink.types(self, &declarations)?;
             timeline.mark("types.h");
         }
-        // The virtual callers of the methods.
-        for (k, lines) in &caller_lines {
-            sink.annotate(self, &entries[*k], lines)?;
+        // The header lines known only now: the structure group, the virtual callers of the
+        // methods; one annotation per function.
+        if !groups.members.is_empty() && takes_types {
+            let mut lines: Vec<(usize, String)> = Vec::with_capacity(groups.members.len());
+            for (k, member) in groups.members.iter().enumerate() {
+                let Ok(at) = entries.binary_search_by_key(&member.func, |e| e.id) else { continue };
+                let mut line = String::new();
+                groups.header_line(self, k, &mut line);
+                lines.push((at, line));
+            }
+            lines.append(&mut caller_lines);
+            // (Stable: a function's group line stays before its callers.)
+            lines.sort_by_key(|l| l.0);
+            for (at, line) in lines {
+                match caller_lines.last_mut() {
+                    Some(last) if last.0 == at => last.1.push_str(&line),
+                    _ => caller_lines.push((at, line)),
+                }
+            }
+            sink.structures(self, &groups.index(self))?;
         }
-        timeline.mark("virtual callers");
+        stats.struct_groups = groups.counts();
+        let items: Vec<(&Entry<'_>, &str)> =
+            caller_lines.iter().map(|(k, lines)| (&entries[*k], lines.as_str())).collect();
+        sink.annotate_all(self, &items)?;
+        drop(items);
+        timeline.mark("structure groups, virtual callers");
         // A function without a name that its callers' objects show a method of a class is
         // listed as `Class::sub_<hex>` (CLASSES.md section 14b); its identifier stays.
         let method_names: Vec<(usize, String, String)> = entries
@@ -1185,6 +1230,7 @@ impl Session {
                 same_record,
                 text_records,
                 components,
+                groups,
                 user_tags: project_reruns,
                 schedule,
             }
