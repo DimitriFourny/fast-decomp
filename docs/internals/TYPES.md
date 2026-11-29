@@ -15,7 +15,7 @@ declarations), `resolver.rs` (library C types for the stage), `run.rs` (the merg
 ```rust
 let ctx = Context { stack, interface, types: TypeContext { facts: Some(&resolver), records: Some(&records), own, disabled: false, address: Some(&is_image_address) } };
 fd_analysis::analyze(&mut func, abi, &ctx, &mut facts, &mut scratch);   // stack, interface, types
-// facts.types: Types (values, params, result, views, fields, merges, links)
+// facts.types: Types (values, params, result, views, fields, merges, links, passes)
 // facts.summary.types: TypeShape (what callers read)
 let table = fd_analysis::types::unify::unify(records, |callee| shape_of(callee));   // after the run
 ```
@@ -192,6 +192,73 @@ class's known size, else the end of the fields of the class's own views (`unify_
 fixed before the merges; [CLASSES.md](CLASSES.md) section 13). An object typed with a class is
 passed to functions that use it as a more derived class; their structures are not the class's.
 
+## 3b. Objects passed to callees; groups (`unify.rs`, `fd-pipeline/src/structgroups.rs`)
+
+Functions of one class without a virtual table often share no field (a setter and a getter of
+two members) and are called on objects no pointer value carries: a member object
+(`&this->edit`), a global, an object of the caller's frame. So the type stage records, per
+direct call of a function of the image, **the object passed as the first argument**
+(`Types::passes`, `ObjectPass { key, callee }`): `Frame(offset)` (the address of a slot of the
+function's own frame), `Member { tag, offset }` (a non-zero constant offset from a pointer
+whose view is the structure or class `tag`), `Global(address)` (a constant the data scan's
+rule calls an address), `Struct(tag)` (a pointer with a structure, recorded where the callee's
+own parameter has no structure or the callee's facts were unknown: the other case is a
+`merge`). The whole-program pass resolves each callee's first-parameter tag from its
+published shape and uses the passes three ways:
+
+- **One global object, one member object** (the object at one offset of one merged structure;
+  the member pairs are recomputed after the merges, 4 rounds at most): the callees' structures
+  are merged when their layouts are compatible, **without the field in common** that other
+  candidates need: the object is the evidence. (`UnifyStats::object_pairs`.)
+- **No merge for one frame slot.** Measured on `sqlite-gcc-O2`: with the callees of one frame
+  slot merged as ordinary candidates (compatible, a field in common), `Mem` went from 12 exact
+  and 1 wrong field to 10 and 8 (a slot holds different objects over time and arrays of
+  objects; MSVC reuses the slots of temporaries too: `shared_ptr<SlCompanyEconomy>` and
+  `shared_ptr<SlCompanyLiveries>` in one slot of OpenTTD). Without them the ELF builds'
+  structures are those of `main` (section 6).
+- **Groups.** A group is a set of tags that *parameter-to-parameter* merges connect: both tags
+  are structures of parameters (index below 16: an object passed on from a function's
+  parameter to its callee's, two callees of one member or global object). A merge through
+  the structure of a local value (loaded from memory, a call's result, a join) makes one
+  layout but no group: a function's value classes put together what Steensgaard's rule and
+  the joins give them (GZDoom: `PClass` and `sector_t` were one structure through five local
+  values of four functions). A group is named by its smallest tag, which `types.h` declares
+  (the merged structure's name or an alias of it); `TypeTable::groups`, `TypeTable::group`.
+- **By its callers.** A function whose first parameter has no structure of its own (one word
+  read at offset 0, a pointer only passed on) is in a group when every object it receives
+  is of that one group: a pointer with a structure of the group, or an object (frame slot,
+  member, global) whose callees with a structure are all of the group
+  (`TypeTable::by_callers`). A function that receives objects of two groups is in none: that
+  is what keeps `free`-like and `memcpy`-like functions out.
+
+**A rule measured and not kept**: leaving out every pair of a structure whose candidate
+partners conflict with it or with each other *k* times ("takes unrelated structures").
+Functions of plain classes in a group of at least three of their class, and mixed groups,
+GZDoom / OpenRCT2: off 57.3 % and 19 / 31.4 % and 23; k = 1: 55.3 %, 17 / 26.4 %, 26; k = 2:
+56.5 %, 17 / 28.8 %, 27; k = 4: 57.2 %, 17 / 30.1 %, 23 (with the frame pairs, which were
+dropped after). On `sqlite-gcc-O2` k = 4 split `Expr` (the structure most `Expr *` parameters
+print: 86 of 137 to 57) and k = 8 and 16 changed nothing: the layout tests of section 3 already
+refuse the conflicting partners one by one.
+
+**The pipeline** (`structgroups.rs`) puts each function in the group of its first
+parameter's tag (its published shape), or in the group its callers give it; not the functions
+a class already has (a role in the class model, a method by its callers' objects), and no
+group named by a class or a library record (a record is typed by a prototype, not by what the
+functions share). Groups of at least two functions are printed: one header line per function,
+`structs.tsv`, the same line in a session ([CLI.md](../reference/CLI.md#data-files),
+[reading the output](../guide/reading-output.md)). `Types::first_role` marks a function that
+stores to at least two fields of its first parameter's structure, reads none and returns the
+object: **constructor-like** in the header and the index. Against the PDBs the marked
+functions are constructors in 141 of 564 cases on OpenTTD, 38 of 45 on GZDoom, 55 of 158 on
+OpenRCT2; the others are functions returning a structure by value through the hidden pointer
+(OpenTTD: 257 static functions) and setters returning `*this`: the line says what was seen,
+not "constructor". Destructor-like functions are not marked, and an allocation's size is not
+tied to the structure (section 8).
+
+Everything here is `likely` and presentation only: the merges change `types.h` and the names
+of structures, never a text's computation. Measured against the PDBs in
+[CLASSES.md](CLASSES.md) section 18d; cost in section 7.
+
 ## 4. Text (`facts.rs`, `typedecl.rs`)
 
 `Facts` gets: per parameter `TypeHint::Ptr { pointee }`, `Float`, `Int { signed: true }` (narrow
@@ -339,6 +406,17 @@ missing: over-merged structures (`Mem` with 66 fields, most beyond its 56 bytes)
 and nested structures; "wrong" ones straddle members (a compiler's merged store of two adjacent
 members) or lie beyond the size (a pointer that also walks an array of the structure).
 
+**After the rules of section 3b** (`--structs` reads the fields again: it had read none since
+they are named `f0x<offset>_<bits>`; the table above is of an earlier `main`): on
+`sqlite-gcc-O2` the ten structures have 350 exact, 61 inside, 22 wrong and 28 missing fields on
+`main` and the same with the rules; pointer recall and precision of parameters and results,
+and `scripts/sig.py`, are unchanged on `sqlite-gcc-O2`, `sqlite-clang-O2`, `sqlite-gcc-O0`,
+`lua-gcc-O2` and `minigzip-gcc-O2`; the function texts differ by the header lines only;
+`types.h` changes on `sqlite-gcc-O0` (15 lines), `lua-gcc-O2` (14) and `minigzip-gcc-O2` (54):
+structures of callees of one member or global object, now one. Groups: `sqlite-gcc-O2` 71
+with 956 functions (the largest: 234 functions of `Parse`, 160 of `sqlite3`), `lua-gcc-O2` 21
+with 607.
+
 ## 7. Cost
 
 | Binary | types stage (thread time) | share of the function phase | merge (wall) | tags → structures | fields |
@@ -371,6 +449,12 @@ from callees, 10,769 library records), 4.1 M pointer values, 11,929 conflicts.
   `Facts` has no frame types.
 - Arrays are recorded, not printed; a pointer that walks an array of structures merges the
   following elements' fields into the structure (see `Mem` above).
-- A structure's size is unknown unless it is a library record.
+- A structure's size is unknown unless it is a library record: a constructor-like function
+  called on a fresh allocation does not give the structure the allocation's size.
+- Groups (section 3b): a function's text keeps its own name for the structure of its first
+  parameter (`types.h` aliases it to the merged one; printing the merged name would need the
+  merge before the text). Destructor-like functions are not marked. Frame objects connect no
+  structures. A class and the classes it starts with, and code folded from several classes,
+  are one group.
 - Steensgaard within a function trusts the class: a block parameter that really holds two kinds
   of objects merges their structures.

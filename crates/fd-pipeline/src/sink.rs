@@ -344,9 +344,7 @@ impl Sink for DirSink {
     }
 
     fn annotate(&mut self, _: &Session, entry: &Entry<'_>, lines: &str) -> io::Result<()> {
-        let path = self.root.join(function_file(entry.entry, entry.c_name()));
-        let text = fs::read_to_string(&path)?;
-        fs::write(&path, with_header_lines(&text, lines))?;
+        add_header_lines(&self.root.join(function_file(entry.entry, entry.c_name())), lines)?;
         self.bytes.fetch_add(lines.len() as u64, Ordering::Relaxed);
         Ok(())
     }
@@ -356,9 +354,7 @@ impl Sink for DirSink {
         let root = &self.root;
         session.pool().install(|| {
             items.par_iter().try_for_each(|(entry, lines)| {
-                let path = root.join(function_file(entry.entry, entry.c_name()));
-                let text = fs::read_to_string(&path)?;
-                fs::write(&path, with_header_lines(&text, lines))
+                add_header_lines(&root.join(function_file(entry.entry, entry.c_name())), lines)
             })
         })?;
         let bytes: usize = items.iter().map(|(_, lines)| lines.len()).sum();
@@ -634,6 +630,21 @@ pub fn looks_like_export(path: &Path) -> bool {
 
 /// `text` with `lines` inserted at the end of its header comment (before its closing line).
 /// `text` with `lines` added at the end of its header comment (before its ` */`).
+/// [`with_header_lines`] on a file, in place: the text only grows, so the file is written from
+/// the place of the new lines on, without truncating it (half the cost of writing it anew,
+/// which is what annotating tens of thousands of files is made of).
+fn add_header_lines(path: &Path, lines: &str) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let Some(at) = text.find("\n */\n") else { return Ok(()) };
+    let mut tail = String::with_capacity(lines.len() + text.len() - at);
+    tail.push_str(lines);
+    tail.push_str(&text[at + 1..]);
+    file.seek(SeekFrom::Start(at as u64 + 1))?;
+    file.write_all(tail.as_bytes())
+}
+
 pub fn with_header_lines(text: &str, lines: &str) -> String {
     match text.find("\n */\n") {
         Some(at) => {

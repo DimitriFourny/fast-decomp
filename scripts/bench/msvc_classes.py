@@ -5,7 +5,7 @@
 
 NAME is openttd, gzdoom or openrct2 (msvc_measure.MSVC_INPUTS); DIR is a fast-decomp export of
 the input without its PDB (`fast-decomp export EXE --out DIR --no-project`). Truth is the PDB:
-a member function's class is its prototype's. Four measures (CLASSES.md section 20):
+a member function's class is its prototype's. Five measures (CLASSES.md sections 18c and 18d):
 
 1. methods: every own member function by its class's kind (with a vtable, plain), its own kind
    (virtual: in a vftable of the PDB; constructor, destructor, static, other) and what the

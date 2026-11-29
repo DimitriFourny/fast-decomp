@@ -525,6 +525,11 @@ index is built (the data uses go) and the virtual callers' header lines are comp
 with `Sink::annotate` afterwards, in address order). On godot that end took 0.84 s one after
 the other and takes 0.47 s; its memory stays below the second pass's peak.
 
+After the structure merge, `structgroups.rs` groups the functions by the structure of their
+first parameter (TYPES.md section 3b): `Sink::structures` gets the index (`structs.tsv`), each
+function of a group one header line, delivered with its virtual callers' lines in one
+annotation per function (`Sink::annotate_all`; the directory sink rewrites the files on the
+session's thread pool). A session keeps the groups (`Kept::groups`) and prints the same line.
 `Sink::annotate(session, entry, lines)` (after `types`, before `finish`) adds header lines known
 only at the end (a method's virtual callers): `DirSink` rewrites the file, `FileSink` splices them
 while copying, `MemorySink` keeps the new text. `Sink`: `start(session, functions, workers)`, `function(worker, entry, text)` (concurrent, any
