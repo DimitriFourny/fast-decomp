@@ -988,8 +988,8 @@ fn pass(key: ObjectKey, callee: u64) -> ObjectPass {
 
 /// Two callees that receive one member object (or one global object) as their first argument
 /// are one structure and one group, with no field in common; a third callee without a
-/// structure of its own is in the group by its callers; two callees of one frame slot need a
-/// field in common (a slot holds different temporaries over time).
+/// structure of its own is in the group by its callers; two callees of one frame slot are not
+/// merged (a slot holds different objects over time).
 #[test]
 fn callees_of_one_object_are_one_structure() {
     let owner = t(0x9000, 0);
@@ -1005,7 +1005,7 @@ fn callees_of_one_object_are_one_structure() {
         other,
         record(&[(f, &[int(0)])], &[]),
         record(&[(h, &[int(8)])], &[]),
-        record(&[(m, &[int(16)])], &[]),
+        record(&[(m, &[int(0), int(16)])], &[]),
     ];
     let shape_of = |va: Va| match va.0 {
         0x1000 => Some(shape_with(f)),
@@ -1018,7 +1018,7 @@ fn callees_of_one_object_are_one_structure() {
     let merged = table.structs.iter().find(|s| s.tag == f).unwrap();
     assert_eq!(table.struct_aliases(merged), &[h], "f and h receive one member object");
     assert_eq!(table.group(h), f);
-    assert_eq!(table.group(m), m, "one frame slot, no field in common: not merged");
+    assert_eq!(table.group(m), m, "one frame slot: not merged");
     assert_eq!(table.by_callers, vec![(Va(0x4000), f)]);
     assert_eq!(table.stats.object_pairs, 1);
 
@@ -1061,27 +1061,4 @@ fn a_local_value_joins_layouts_not_groups() {
     let records = [record(&[(f, &[int(0)])], &[]), record(&[(h, &[int(0)])], &[(h, f)])];
     let table = unify(&records, |_| None);
     assert_eq!(table.group(h), f);
-}
-
-/// A structure whose candidate partners conflict four times takes unrelated structures (a
-/// `memset`): none of its pairs merges, the compatible ones included.
-#[test]
-fn a_structure_that_takes_unrelated_ones_merges_nothing() {
-    let hub = t(0x1000, 0);
-    let mut records = vec![record(&[(hub, &[(0, 64, Kind::Int, Tag::NONE)])], &[])];
-    // Five callers whose structures have a pointer where the hub has an integer, one that fits.
-    for k in 0..5u64 {
-        let own = t(0x2000 + 0x100 * k, 0);
-        records.push(record(&[(own, &[(0, 64, Kind::Ptr, Tag::NONE)])], &[(own, hub)]));
-    }
-    let fits = t(0x4000, 0);
-    records.push(record(&[(fits, &[(0, 64, Kind::Int, Tag::NONE)])], &[(fits, hub)]));
-    let table = unify(&records, |_| None);
-    assert_eq!(table.stats.polymorphic, 1);
-    assert_eq!(table.stats.polymorphic_pairs, 6);
-    assert_eq!(table.stats.structs, 7);
-    // With three conflicts the one that fits still merges.
-    records.drain(4..6);
-    let table = unify(&records, |_| None);
-    assert_eq!((table.stats.polymorphic, table.stats.structs, table.stats.refused), (0, 4, 3));
 }

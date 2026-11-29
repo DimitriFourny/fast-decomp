@@ -1199,8 +1199,6 @@ impl RunStats {
         j.u64_field("merges_refused", u64::from(self.unify.refused));
         j.u64_field("merges_refused_classes", u64::from(self.unify.refused_classes));
         j.u64_field("object_pairs", u64::from(self.unify.object_pairs));
-        j.u64_field("polymorphic", u64::from(self.unify.polymorphic));
-        j.u64_field("polymorphic_pairs", u64::from(self.unify.polymorphic_pairs));
         j.u64_field("struct_groups", u64::from(self.struct_groups[0]));
         j.u64_field("struct_group_functions", u64::from(self.struct_groups[1]));
         j.u64_field("struct_group_by_callers", u64::from(self.struct_groups[2]));

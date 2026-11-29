@@ -140,10 +140,6 @@ pub struct UnifyStats {
     /// Pairs of callees that receive one global object or one member object as their first
     /// argument (merged without a field in common).
     pub object_pairs: u32,
-    /// Structures that take unrelated ones (their candidate pairs are left out).
-    pub polymorphic: u32,
-    /// Candidate pairs left out for them.
-    pub polymorphic_pairs: u32,
 }
 
 impl TypeTable {
@@ -201,11 +197,6 @@ enum Key {
     Member(Tag, u32),
     Struct(Tag),
 }
-
-/// A structure whose candidate partners conflict with it or with each other this many times
-/// takes unrelated structures (a `memset`, a container's element function, a value that holds
-/// several types): none of its pairs is a merge. Measured in TYPES.md section 3b.
-const POLYMORPHIC_CONFLICTS: u32 = 4;
 
 /// Rounds of the member objects' pairs (a merge can make two member objects one).
 const MEMBER_ROUNDS: usize = 4;
@@ -287,25 +278,20 @@ pub fn unify_classes<'r>(
     passes.par_sort_unstable();
     passes.dedup();
     // Two callees that receive one global object: one structure (the object is the evidence:
-    // their layouts need no field in common). Likewise one object of a frame, as candidates.
+    // their layouts need no field in common). Not so one object of a frame: a slot holds
+    // different objects over time, and arrays (measured in TYPES.md section 3b).
     let mut objects: Vec<(Tag, Tag)> = Vec::new();
     for group in passes.chunk_by(|a, b| a.key == b.key) {
-        if !matches!(group[0].key, Key::Frame(..) | Key::Global(_)) {
+        if !matches!(group[0].key, Key::Global(_)) {
             continue;
         }
         let mut typed = group.iter().map(|p| p.tag).filter(|t| !t.is_none());
         let Some(first) = typed.next() else { continue };
-        let pairs = typed.filter(|&t| t != first).map(|tag| (first, tag));
-        match group[0].key {
-            // A frame slot holds different objects over time (a compiler reuses the slots of
-            // temporaries): its callees are one structure only like any candidates, with a
-            // field in common.
-            Key::Frame(..) => candidates.extend(pairs),
-            _ => objects.extend(pairs),
-        }
+        objects.extend(typed.filter(|&t| t != first).map(|tag| (first, tag)));
     }
     objects.sort_unstable();
     objects.dedup();
+    stats.object_pairs = objects.len() as u32;
     for &(a, b) in &candidates {
         tags.push(a);
         tags.push(b);
@@ -372,14 +358,6 @@ pub fn unify_classes<'r>(
     // The candidates in a fixed order, then the pointer fields their merges connect.
     candidates.sort_unstable();
     candidates.dedup();
-    let polymorphic = polymorphic(&[&candidates, &objects], &maps, &index);
-    stats.polymorphic = polymorphic.iter().filter(|&&p| p).count() as u32;
-    let takes_any = |tag: Tag| polymorphic.get(index(tag) as usize).copied().unwrap_or(false);
-    let before = candidates.len();
-    candidates.retain(|&(a, b)| !takes_any(a) && !takes_any(b));
-    objects.retain(|&(a, b)| !takes_any(a) && !takes_any(b));
-    stats.object_pairs = objects.len() as u32;
-    stats.polymorphic_pairs = (before - candidates.len()) as u32;
     // (tag, tag, from a pointer field or one object): what one field points to, and what one
     // object is, need no field in common.
     let mut queue: VecDeque<(u32, u32, bool)> =
@@ -474,7 +452,7 @@ pub fn unify_classes<'r>(
         let mut members: Vec<(u32, u32, u32)> = passes
             .iter()
             .filter_map(|p| match p.key {
-                Key::Member(tag, offset) if !p.tag.is_none() && !takes_any(p.tag) && !takes_any(tag) => {
+                Key::Member(tag, offset) if !p.tag.is_none() => {
                     let (owner, callee) = (index(tag), index(p.tag));
                     (owner != NO_TAG && callee != NO_TAG)
                         .then(|| (super::infer::find(&mut parent, owner), offset, callee))
@@ -518,7 +496,7 @@ pub fn unify_classes<'r>(
         .filter(|&(i, &g)| g != i as u32)
         .map(|(i, &g)| (tags[i], tags[g as usize]))
         .collect();
-    table.by_callers = by_callers(&passes, &index, &roots, &groups, &polymorphic)
+    table.by_callers = by_callers(&passes, &index, &roots, &groups)
         .into_iter()
         .map(|(va, g)| (va, tags[g as usize]))
         .collect();
@@ -558,70 +536,15 @@ pub fn unify_classes<'r>(
     table
 }
 
-/// The structures that take unrelated ones: per tag, whether its candidate partners (in tag
-/// order) conflict with it, or with the partners before them, [`POLYMORPHIC_CONFLICTS`] times.
-/// Classes and library records are left out (a class has its own rule: its extent).
-fn polymorphic(
-    candidates: &[&[(Tag, Tag)]],
-    maps: &[Fields],
-    index: &(impl Fn(Tag) -> u32 + Sync),
-) -> Vec<bool> {
-    let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(candidates.iter().map(|c| c.len() * 2).sum());
-    for &(a, b) in candidates.iter().copied().flatten() {
-        let (ia, ib) = (index(a), index(b));
-        if ia == NO_TAG || ib == NO_TAG || ia == ib {
-            continue;
-        }
-        if a.is_local() {
-            pairs.push((ia, ib));
-        }
-        if b.is_local() {
-            pairs.push((ib, ia));
-        }
-    }
-    pairs.par_sort_unstable();
-    pairs.dedup();
-    let mut out = vec![false; maps.len()];
-    for group in pairs.chunk_by(|x, y| x.0 == y.0) {
-        if group.len() <= POLYMORPHIC_CONFLICTS as usize {
-            continue;
-        }
-        let Some(mut all) = maps.get(group[0].0 as usize).cloned() else { continue };
-        let mut conflicts = 0;
-        for &(_, partner) in group {
-            let Some(other) = maps.get(partner as usize) else { continue };
-            if compatible(&all, other) {
-                other.scan_from(0, |f| {
-                    all.absorb(*f);
-                    true
-                });
-            } else {
-                conflicts += 1;
-                if conflicts >= POLYMORPHIC_CONFLICTS {
-                    out[group[0].0 as usize] = true;
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The functions whose first parameter has no structure of its own, with the one structure
 /// (an index into the table's structures) of the objects their callers pass there: what a
 /// pointer with a structure points to, or an object (of a frame, a global, a member object)
 /// that the callees with a structure there all give one structure. A function that receives
 /// objects of two structures is in none.
-fn by_callers(
-    passes: &[Pass],
-    index: &impl Fn(Tag) -> u32,
-    roots: &[u32],
-    groups: &[u32],
-    polymorphic: &[bool],
-) -> Vec<(Va, u32)> {
+fn by_callers(passes: &[Pass], index: &impl Fn(Tag) -> u32, roots: &[u32], groups: &[u32]) -> Vec<(Va, u32)> {
     let of = |tag: Tag, list: &[u32]| {
         let i = index(tag) as usize;
-        (i < list.len() && !polymorphic[i]).then(|| list[i])
+        list.get(i).copied()
     };
     let root_of = |tag: Tag| of(tag, groups);
     // (callee, the structure of an object it receives).
