@@ -223,6 +223,15 @@ fn checkpoint(memory: &mut Vec<(&'static str, u64, u64)>, point: &'static str) {
 }
 
 impl Session {
+    /// The schedule in which no callee inside a component is done when the first pass prints
+    /// its callers (tests force it: `tests.rs`).
+    fn late_callees(&self) -> bool {
+        #[cfg(test)]
+        return self.test.late_callees;
+        #[cfg(not(test))]
+        false
+    }
+
     /// Prints again the functions of `list` with their anchored tags (the project's pass);
     /// returns how many.
     fn project_pass(
@@ -441,7 +450,7 @@ impl Session {
             // With return demand, a second pass prints again every function whose first text
             // could not present such a call (its callee was not done yet): what each text
             // presents is then the same for any order of the threads. Without, no call is.
-            presented: with_demand,
+            presented: with_demand && !self.late_callees(),
         };
         let declarations = sink.inline_declarations();
         let inline_declarations = declarations;
@@ -1075,7 +1084,7 @@ impl Session {
                 work: full,
                 // (The second pass's summaries of the functions that gained passed-on
                 // parameters: a text printed again matches the second pass's and a session's.)
-                callees: Callees { overrides: &gained_summaries, ..callees },
+                callees: Callees { overrides: &gained_summaries, presented: with_demand, ..callees },
                 data,
                 second: &second_inputs,
                 virtual_args: &virtual_args,

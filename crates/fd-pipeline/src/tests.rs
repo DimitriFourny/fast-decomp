@@ -98,6 +98,23 @@ pub(crate) fn maybe_lose(
     if LOSE_ALL.load(Ordering::Relaxed) { Some(func.entry()) } else { lost }
 }
 
+/// What a test forces on the runs of one session (`Session::test`).
+#[derive(Default)]
+pub(crate) struct Hooks {
+    /// The first pass presents no call inside a component (`Callees::presented`): the schedule
+    /// in which every callee inside one is done only after its callers' first texts.
+    pub late_callees: bool,
+    /// The function whose text takes its likely facts back while one of its calls of a function
+    /// with an unknown summary is not presented: as a guessed list that hides a computation the
+    /// presented one shows would.
+    pub hide_unpresented: Option<Va>,
+}
+
+pub(crate) fn hides_unpresented(session: &Session, entry: Va, guesses: &[crate::worker::Guess]) -> bool {
+    session.test.hide_unpresented == Some(entry)
+        && guesses.iter().any(|g| !g.5 && session.program().function_at(g.0).is_some())
+}
+
 fn fixture_session(jobs: usize) -> Option<Session> {
     if !fd_testkit::cc::cc_available() {
         eprintln!("skipped: no host cc");
@@ -349,4 +366,125 @@ fn a_lost_block_is_structured_again_without_unthreading() {
         }
     }
     assert_eq!(retried, stats.internal_errors());
+}
+
+/// Every file of a directory export, by path.
+fn export_files(session: &Session, name: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let dir = fd_testkit::cc::scratch_dir().join("fd-pipeline").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    session.run(&RunOptions::default(), &mut crate::DirSink::new(&dir)).expect("export");
+    let mut files = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.clone()];
+    while let Some(at) = todo.pop() {
+        for entry in std::fs::read_dir(&at).expect("read the export") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let key = path.strip_prefix(&dir).expect("inside").to_string_lossy().into_owned();
+                files.insert(key, std::fs::read(&path).expect("read a file"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    files
+}
+
+/// The export is the same whatever the schedule (PIPELINE.md, "Determinism"), forced here: the
+/// first pass printing `g` before or after `f` was done. A first text of `g` printed before
+/// takes its likely facts back (forced too: a guessed list hiding a computation); the second
+/// pass prints `g` again with `f` presented, and nothing of that first text stays: not its
+/// state, not its warning in `diagnostics.tsv`.
+#[test]
+fn the_export_does_not_depend_on_which_callees_are_done() {
+    if !fd_testkit::cc::cc_available() {
+        eprintln!("skipped: no host cc");
+        return;
+    }
+    let path = fd_testkit::cc::compile_c(include_str!("../tests/fixtures/late_callee.c"), &["-O2"])
+        .expect("compile the fixture");
+    let session = |late_callees: bool| {
+        let mut session = crate::open(&path, &Options { jobs: 1, ..Options::default() }).expect("open");
+        let g = session.select(crate::Selector::Name("g")).expect("g");
+        let entry = session.program().function(g).entry();
+        session.test = Hooks { late_callees, hide_unpresented: Some(entry) };
+        session
+    };
+    // One thread: the usual schedule is the same every time (`f` is processed first and is
+    // not done when `g` is: compared with the forced one, where neither is).
+    let usual = export_files(&session(false), "late-callees-usual");
+    let late = export_files(&session(true), "late-callees-forced");
+    let text = |files: &std::collections::BTreeMap<String, Vec<u8>>, name: &str| {
+        let key = files.keys().find(|k| k.ends_with(&format!("_{name}.c"))).expect("a function file");
+        String::from_utf8_lossy(&files[key]).into_owned()
+    };
+    // The forced withdrawal happened, and was printed over.
+    assert!(text(&late, "g").contains("state ok"), "{}", text(&late, "g"));
+    assert!(!text(&late, "g").contains("likely-withdrawn"), "{}", text(&late, "g"));
+    let diagnostics = String::from_utf8_lossy(&late["diagnostics.tsv"]).into_owned();
+    assert!(!diagnostics.contains("likely-withdrawn"), "{diagnostics}");
+    assert_withdrawals_agree("late_callee", &late);
+    assert_eq!(usual.keys().collect::<Vec<_>>(), late.keys().collect::<Vec<_>>());
+    for (name, bytes) in &usual {
+        assert!(
+            late[name] == *bytes,
+            "{name} differs:\n{}\n---\n{}",
+            String::from_utf8_lossy(bytes),
+            String::from_utf8_lossy(&late[name])
+        );
+    }
+}
+
+/// With `FD_CORPUS`: the export of a real program is the same in the forced schedule in which no
+/// callee inside a component is done when the first pass prints its callers as in the usual
+/// one: every file, the texts included (a first text the second pass does not print again
+/// must be the presented one: `demand::presented_differs` decides it from the guess).
+#[test]
+fn the_corpus_export_does_not_depend_on_which_callees_are_done() {
+    let dir = fd_testkit::skip_without_corpus!();
+    for name in ["bin/sqlite-gcc-O2", "bin/sqlite-pe-O2.exe", "bin/lua-gcc-O2", "small/m-pe-O2.exe"] {
+        let session = |late_callees: bool| {
+            let mut session =
+                crate::open(dir.join(name), &Options { jobs: 6, ..Options::default() }).expect("open");
+            session.test.late_callees = late_callees;
+            session
+        };
+        let tag = name.replace('/', "-");
+        let usual = export_files(&session(false), &format!("{tag}-usual"));
+        let late = export_files(&session(true), &format!("{tag}-late"));
+        assert_eq!(usual.keys().collect::<Vec<_>>(), late.keys().collect::<Vec<_>>(), "{name}");
+        let differing: Vec<&String> = usual.iter().filter(|(k, v)| late[*k] != **v).map(|(k, _)| k).collect();
+        assert!(differing.is_empty(), "{name}: {} files differ: {differing:?}", differing.len());
+        assert_withdrawals_agree(name, &usual);
+    }
+}
+
+/// `diagnostics.tsv` has one `likely-withdrawn` warning for each function `index.tsv` lists in
+/// the state `likely-withdrawn`, and none for a function in the state `ok`: a function's
+/// diagnostics are those of the run that printed its text.
+fn assert_withdrawals_agree(name: &str, files: &std::collections::BTreeMap<String, Vec<u8>>) {
+    let index = String::from_utf8_lossy(&files["index.tsv"]).into_owned();
+    let diagnostics = String::from_utf8_lossy(&files["diagnostics.tsv"]).into_owned();
+    let mut warnings: std::collections::BTreeMap<&str, usize> = Default::default();
+    for line in diagnostics.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.get(3) == Some(&"likely-withdrawn") {
+            *warnings.entry(fields[0]).or_default() += 1;
+        }
+    }
+    let mut withdrawn = 0;
+    for line in index.lines().skip(1) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let (Some(&address), Some(&state)) = (fields.first(), fields.get(3)) else { continue };
+        let count = warnings.get(address).copied().unwrap_or(0);
+        match state {
+            "likely-withdrawn" => {
+                withdrawn += 1;
+                assert_eq!(count, 1, "{name}: {address} is likely-withdrawn with {count} warnings");
+            }
+            "ok" => assert_eq!(count, 0, "{name}: {address} is ok with {count} likely-withdrawn warnings"),
+            _ => {}
+        }
+    }
+    eprintln!("{name}: {withdrawn} functions with likely facts withdrawn");
 }
