@@ -94,6 +94,10 @@ pub enum NameSource {
     Import,
     Pdb,
     Dwarf,
+    /// Library recognition: the function's code is that of a library function a signature file
+    /// names (`docs/internals/LIBID.md`): `likely`. Trusted below debug information, above the
+    /// program's strings.
+    Library,
     /// The function's own reporter calls (`docs/internals/NAMES.md`, "Names from strings"): `likely`.
     /// Trusted below the image's tables and debug information, above the class model's slot
     /// names (a string-derived method name is combined with the slot's class).
@@ -115,6 +119,7 @@ impl NameSource {
             NameSource::Import => "import",
             NameSource::Pdb => "pdb",
             NameSource::Dwarf => "dwarf",
+            NameSource::Library => "library",
             NameSource::String => "string",
             NameSource::Table => "table",
             NameSource::Vtable => "vtable",
@@ -284,12 +289,13 @@ impl NameTable {
     }
 
     /// Builds the table of every name the resolver can return: function names (symbols,
-    /// exports, the import a thunk forwards to, debug names), import names, data symbols and
+    /// exports, the import a thunk forwards to, debug names, library recognition's), import names, data symbols and
     /// debug data names. Demangling runs on `pool`.
     pub(crate) fn build(
         image: &Image,
         program: &Program,
         debug: Option<&DebugInfo>,
+        library: Option<&crate::libsig::Recognition>,
         pool: &rayon::ThreadPool,
     ) -> NameTable {
         let format = image.format();
@@ -311,6 +317,8 @@ impl NameTable {
                             ((!import.name.is_empty()).then_some(import.name), Some(NameSource::Import))
                         } else if let Some(d) = debug.and_then(|d| d.function_at(entry)) {
                             (Some(d.name.as_str()), Some(debug_source(debug)))
+                        } else if let Some(n) = library.and_then(|r| r.name(f.id())) {
+                            (Some(n.name), Some(NameSource::Library))
                         } else {
                             (None, None)
                         }

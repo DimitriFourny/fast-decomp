@@ -116,6 +116,24 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
             match name.source {
                 Some(NameSource::String) => out.push_str(" (string, likely)"),
                 Some(NameSource::Table) => out.push_str(" (registration table, likely)"),
+                Some(NameSource::Library) => {
+                    out.push_str(" (library signature, likely");
+                    if let Some(n) = session.library_name(id) {
+                        // `MSVC 14.38 libcpmt`; a UCRT file names its build (`19.30.30795`).
+                        out.push_str(": ");
+                        out.push_str(&n.family.to_ascii_uppercase());
+                        let version = if n.toolsets.is_empty() { n.builds } else { n.toolsets };
+                        if !version.is_empty() {
+                            out.push(' ');
+                            out.push_str(&version.join("/"));
+                        }
+                        if !n.library.is_empty() {
+                            out.push(' ');
+                            comment(out, n.library);
+                        }
+                    }
+                    out.push(')');
+                }
                 source => {
                     let _ = write!(out, " ({})", source.map_or("unknown", NameSource::name));
                 }
@@ -139,6 +157,7 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
         }
     }
     debug_prototype(out, session, id);
+    library_lines(out, session, id, name.forms.is_none());
     if let Some(user) = session.project().and_then(|b| b.func(id)) {
         crate::project::title_lines(out, session, user);
     }
@@ -160,6 +179,24 @@ fn title(out: &mut String, session: &Session, id: FuncId, state: State) {
         for flag in flags {
             out.push(' ');
             out.push_str(flag);
+        }
+        out.push('\n');
+    }
+}
+
+/// What library recognition says beyond the name: how it was recognised, and for a function
+/// without a name the library functions whose code it has (`docs/internals/LIBID.md`).
+fn library_lines(out: &mut String, session: &Session, id: FuncId, unnamed: bool) {
+    let Some(r) = session.libsig() else { return };
+    if let Some(n) = r.name(id)
+        && session.names().function_name(id).source == Some(NameSource::Library)
+    {
+        let _ = writeln!(out, " * library signature: {}", crate::libsig::evidence_text(n.evidence));
+    } else if unnamed && let Some(cands) = r.shown_candidates(id) {
+        out.push_str(" * library candidates (likely; the code of each):");
+        for (k, c) in cands.iter().enumerate() {
+            out.push_str(if k == 0 { " " } else { ", " });
+            comment(out, c);
         }
         out.push('\n');
     }

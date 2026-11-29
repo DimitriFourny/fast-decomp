@@ -26,7 +26,10 @@ exit code 2), `--no-debug` (ignore PDB and DWARF) and `--no-class-metadata` (ign
 symbols and vtable headers: vtables, classes and their hierarchy come from the code alone, as for
 an MSVC `/GR-` build without symbols; CLASSES.md section 4). Without `--pdb` the PDB the image names is
 looked for next to it; one that does not match is reported on standard error and not used
-([NAMES.md](../internals/NAMES.md)). Nothing is interactive.
+([NAMES.md](../internals/NAMES.md)). `--libsig FILE[,FILE...]` adds signature files for library
+recognition and `--no-libsig` turns it off ([LIBID.md](../internals/LIBID.md): statically linked
+library functions named by their code, `likely`; the project's `libsig/`, the user's directory
+and the shipped files are used otherwise). Nothing is interactive.
 
 **The project** ([PROJECT.md](PROJECT.md)): every command that reads a binary (`functions`,
 `disasm`, `ir`, `decompile`, `export`, `strings`, `xrefs`, `classes`, `class`, `vtables`, `bench`,
@@ -563,6 +566,33 @@ process CPU time during the function phase: 1490.7 ms
 ...
 not understood: 0 unlifted instructions, 0 unresolved indirect jumps, 0 unknown block ends, 0 unproven jump tables, ...
 ```
+
+## libsig build, merge, info, match
+
+Signature files for library recognition ([LIBID.md](../internals/LIBID.md)). The image's debug
+information is never used by these commands except where `--pdb`/`--truth` names it.
+
+- `libsig build FILE --pdb PDB -o OUT [--whole LIBRARY] [--own-std] [--origin TEXT]`: one entry per
+  runtime library function of a PE (by the PDB's module of the function's entry: the MSVC
+  toolset's and the Windows SDK's libraries), one own-code entry per program function of at most
+  256 bytes. `--whole NAME`: every function is library code of `NAME` (a runtime DLL with its own
+  PDB). `--own-std`: also the C++ standard library's instances in the program's own objects, as
+  library `std` (a measurement). The PDB's age may be the CodeView record's in its information
+  or its DBI stream (Microsoft's symbol server raises the first).
+- `libsig build FILE (--archive LIB.a ... | --all-symbols) --library NAME -o OUT`: from an image
+  with symbols (ELF, mingw PE): the functions whose symbol one of the static archives defines
+  (or every named function) are library `NAME`.
+- `libsig merge -o OUT [--library LIB,...] IN ...`: equal entries once, a signature with several
+  names kept as a group that names nothing, own-code entries no library entry resembles dropped;
+  `--library` keeps those libraries' entries.
+- `libsig info IN ...`: family, component, toolsets, builds, entries per library, origin.
+- `libsig match FILE [--sig IN ...] [--only] [--truth PDB [--wrong]] [--list]`: what the files
+  (as a run finds them, plus `--sig`; `--only`: the `--sig` files alone) recognise in `FILE`,
+  its debug information ignored: the toolset read from the image, the files used and why, then
+  one line per function: address, size, name, library, evidence (or `?` and the candidates).
+  `--truth PDB` prints instead, per class of code (the PDB's), the functions named right, wrong,
+  given candidates (with and without the true name among them) and unnamed, the precision, the
+  right and wrong names by evidence and by bytes not masked; `--wrong` lists the wrong names.
 
 ## selfcheck
 

@@ -55,6 +55,14 @@ records its wall time); and `string_names()`, what the reporter calls and regist
 (`fd_names::strnames::StringNames`, NAMES.md section 5): built on first use from the view, the
 statics' string runs and the program, beside the class model (`strnames_time`).
 
+After discovery, opening recognises statically linked library functions by their code
+([LIBID.md](LIBID.md), `libsig.rs`, `Options::libsig`): it reads the toolset the image names,
+finds the signature files that apply (none for another family: nothing is computed), signs the
+functions of the lengths they have and matches them (`Session::libsig`, `library_name`). The
+name table takes the names after the debug information's (source `library`), the call facts
+the prototypes `fd-libdata` declares for them (`ImportSpecs::own_prototypes`, their `noreturn`
+dropped; the type stage gets their C types at direct calls).
+
 Opening also gathers, once, what the analysis is told about the image (`context.rs`,
 `fd_analysis::Context`): the stack-protector canary sources (System V: `fs:0x28`; PE: the load
 configuration's `security_cookie()`; symbols `__security_cookie` and `__stack_chk_guard` as

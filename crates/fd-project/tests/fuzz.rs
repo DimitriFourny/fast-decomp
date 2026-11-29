@@ -204,7 +204,9 @@ fn adversarial_shapes_are_bounded() {
     ] {
         let clock = Instant::now();
         check(types, records);
-        assert!(clock.elapsed().as_secs_f64() < 10.0, "too slow");
+        // A bound against blow-up, not a speed test: it has to hold in a debug build on a
+        // loaded machine (it failed at 10 s with three other builds running).
+        assert!(clock.elapsed().as_secs_f64() < 60.0, "too slow");
     }
     // Leaves stay bounded on a structure of 65,536 elements.
     let p = Project::from_texts(PathBuf::from("."), meta(), Abi::SysV, arrays, "");

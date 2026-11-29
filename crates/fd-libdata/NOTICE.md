@@ -52,3 +52,33 @@ the membership rule.
 ## `data/noreturn.txt`
 
 Written for this project; each row states its justification (see docs/internals/LIBDATA.md).
+
+## Library signatures (`crates/fd-libid/data/msvc/`)
+
+The signature files library recognition ships (docs/internals/LIBID.md) hold, per function of
+a statically linked runtime library: 64-bit hashes of its code with the addresses the linker
+places zeroed, of the data it refers to and of the names of the functions it calls, its length,
+its name and the name of its library; and per file the compiler builds of the library objects
+and an origin line per input. They hold **no code and no data bytes** of the libraries: a hash
+cannot be turned back into the code. They are nevertheless derived from Microsoft's binaries
+and symbols, and are kept apart, in `crates/fd-libid/data/msvc/`, behind the `msvc-signatures`
+feature (on by default; `cargo build --release -p fd-cli --no-default-features` leaves them
+out, docs/internals/LIBID.md section 7). Made by `crates/fd-libid/tools/build-data.sh`.
+
+| Files | Derived from | Obtained under |
+| --- | --- | --- |
+| `msvc-vc-14.29`, `-14.38`, `-14.44`, `-14.50` (the toolset's runtime: `libcmt`, `libvcruntime`, `libcpmt`, `libconcrt`, `msvcrt`/`msvcprt`'s static part, `delayimp`, `comsuppw`) and `msvc-ucrt-19.13.26213`, `-19.30.30795`, `-19.38.33145` (the Universal CRT, `libucrt`) | (1) the Microsoft runtime code statically linked into the six MSVC programs of the corpus (OpenTTD 14.1, OpenRCT2 0.5.7, GZDoom 4.7.1, SumatraPDF 3.6.1, OBS Studio 33.0.3's `obs64.exe` and `obs-browser-page.exe`: official release binaries, GPL-2.0/GPL-3.0, with the PDBs their projects publish; which functions are Microsoft's comes from the PDBs' module lists) | the programs' own licences (GPL) for the binaries; the runtime code in them is Microsoft's, distributed by those projects under the Visual Studio licence's redistribution terms for statically linked runtime code |
+| the same `msvc-vc-*` files | (2) the redistributable runtime DLLs `vcruntime140(_1).dll`, `msvcp140(_1, _2, _atomic_wait, _codecvt_ids).dll`, `concrt140.dll` of conda-forge's `vc14_runtime` packages 14.29.30139, 14.38.33135, 14.44.35211, 14.51.36247 (`conda.anaconda.org`), with their PDBs from Microsoft's public symbol server (`msdl.microsoft.com/download/symbols`) | the DLLs: Microsoft's Visual C++ redistributable licence (conda-forge redistributes them under it); the PDBs: the symbol server's terms of use |
+
+Not used: the MSVC static libraries themselves (`libcmt.lib`, `libcpmt.lib`, ...; Visual Studio
+licence, not redistributable, not downloaded), `ucrtbase.dll` (measured, not shipped: its code
+is the Windows build of the UCRT, which names statically linked UCRT functions at 92-100 %
+precision only), Ghidra's Function ID databases (their hashes are Ghidra's, computed by its own
+disassembly, and cannot be compared with these).
+
+**For the owner to decide**: whether hashes and names derived from Microsoft's runtime code
+and symbols may be distributed with fast-decomp. The facts kept (a name, a length, hashes) are
+of the kind any disassembler's library recognition ships (IDA's FLIRT and Ghidra's Function ID
+data are built the same way from the same libraries), but the inputs were obtained under
+Microsoft's licences listed above, and this note is no legal opinion. Leaving the directory and
+the feature out removes every such fact; recognition then uses only the user's files.

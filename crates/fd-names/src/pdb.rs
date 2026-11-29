@@ -822,6 +822,133 @@ fn merge_parameters(f: &mut DebugFunction, locals: &[DebugParam]) {
     }
 }
 
+/// One module (object file) of a PDB's DBI stream.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PdbModule {
+    /// The module name: the object's path, or `Import:KERNEL32.dll`, `* Linker *`.
+    pub name: String,
+    /// The object file name: the library the object came from (`…\libcmt.lib`), or the object
+    /// path again for an object linked directly.
+    pub object: String,
+    /// The compiler back end that made it (`S_COMPILE3`: major, minor, build, qfe), when the
+    /// module's symbols say.
+    pub compiler: Option<[u16; 4]>,
+}
+
+/// Which module every byte of code came from: what tells a program's own functions from the
+/// libraries linked into it.
+#[derive(Clone, Debug, Default)]
+pub struct PdbModules {
+    /// The DBI stream's age (the linker writes the CodeView record's age there; tools that
+    /// rewrite a PDB raise only the information stream's).
+    pub dbi_age: u32,
+    pub modules: Vec<PdbModule>,
+    /// Code section contributions: (address, size, module index), sorted by address.
+    pub code: Vec<(u64, u32, u32)>,
+}
+
+impl PdbModules {
+    /// The module whose code contribution holds `va`.
+    pub fn module_at(&self, va: u64) -> Option<&PdbModule> {
+        let i = self.code.partition_point(|c| c.0 <= va).checked_sub(1)?;
+        let (start, size, module) = self.code[i];
+        (va - start < u64::from(size)).then(|| self.modules.get(module as usize)).flatten()
+    }
+}
+
+const S_COMPILE3: u16 = 0x113c;
+/// Section contribution flag: the contribution is code.
+const SCN_CNT_CODE: u32 = 0x20;
+
+/// Reads the module list, the compiler of each module and the code section contributions of a
+/// PDB (`image_base` and `section_rvas` as for [`read`]).
+pub fn modules(data: &[u8], image_base: u64, section_rvas: &[u64]) -> Result<PdbModules, PdbError> {
+    let msf = Msf::open(data)?;
+    let dbi = msf.stream(3).ok_or(PdbError::Malformed("no DBI stream"))?;
+    let bad = PdbError::Malformed("DBI header");
+    let mut r = Reader::new(&dbi);
+    r.skip(8).ok_or(bad.clone())?;
+    let dbi_age = r.u32().ok_or(bad.clone())?;
+    r.skip(12).ok_or(bad.clone())?;
+    let module_info = r.u32().ok_or(bad.clone())? as usize;
+    let contrib_size = r.u32().ok_or(bad.clone())? as usize;
+    // Section map, source info, type server map, MFC index, optional debug header, EC.
+    let mut sizes = [0usize; 6];
+    for size in &mut sizes {
+        *size = r.u32().ok_or(bad.clone())? as usize;
+    }
+    let [section_map, sources, type_servers, _mfc, optional, ec] = sizes;
+    // The section headers stream, for addresses (as `read` does).
+    let optional_at = [module_info, contrib_size, section_map, sources, type_servers, ec]
+        .iter()
+        .try_fold(64usize, |at, &n| at.checked_add(n))
+        .ok_or(PdbError::Malformed("DBI substream sizes"))?;
+    let optional_header = dbi.get(optional_at..optional_at.saturating_add(optional)).unwrap_or(&[]);
+    let headers = optional_header
+        .get(10..12)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .filter(|&s| s != u16::MAX)
+        .and_then(|s| msf.stream(usize::from(s)));
+    let rvas: Vec<u64> = match headers {
+        Some(headers) => headers
+            .as_chunks::<40>()
+            .0
+            .iter()
+            .map(|h| u64::from(u32::from_le_bytes([h[12], h[13], h[14], h[15]])))
+            .collect(),
+        None => section_rvas.to_vec(),
+    };
+    let sections = Sections { rvas, image_base };
+    let info = dbi.get(64..64usize.saturating_add(module_info)).ok_or(PdbError::Malformed("module info"))?;
+    let mut out = PdbModules { dbi_age, ..PdbModules::default() };
+    let mut r = Reader::new(info);
+    while r.pos + 64 <= info.len() {
+        let start = r.pos;
+        let mut m = Reader::at(info, start + 34);
+        let (Some(stream), Some(sym_bytes)) = (m.u16(), m.u32()) else { break };
+        r.pos = start + 64;
+        let (Some(name), Some(object)) = (r.cstr(), r.cstr()) else { break };
+        r.pos = r.pos.next_multiple_of(4);
+        let compiler = (stream != u16::MAX)
+            .then(|| msf.stream(usize::from(stream)))
+            .flatten()
+            .and_then(|s| compiler_of(s.get(4..(sym_bytes as usize).min(s.len()))?));
+        out.modules.push(PdbModule { name: name.to_string(), object: object.to_string(), compiler });
+    }
+    let contrib_at = 64usize.saturating_add(module_info);
+    let contrib = dbi.get(contrib_at..contrib_at.saturating_add(contrib_size)).unwrap_or(&[]);
+    let mut r = Reader::new(contrib);
+    // Version 2 entries carry the COFF section index after the 28 bytes of version 1.
+    let stride = match r.u32() {
+        Some(0xf131_51e4) => 32,
+        Some(_) => 28,
+        None => 28,
+    };
+    while let Some(entry) = r.bytes(stride) {
+        let mut e = Reader::new(entry);
+        let (Some(section), Some(_), Some(offset), Some(size), Some(flags), Some(module)) =
+            (e.u16(), e.u16(), e.u32(), e.u32(), e.u32(), e.u16())
+        else {
+            break;
+        };
+        if flags & SCN_CNT_CODE == 0 || size == 0 || usize::from(module) >= out.modules.len() {
+            continue;
+        }
+        if let Some(va) = sections.va(section, offset) {
+            out.code.push((va, size, u32::from(module)));
+        }
+    }
+    out.code.sort_unstable();
+    Ok(out)
+}
+
+/// The back end version of a module's first `S_COMPILE3` record.
+fn compiler_of(symbols: &[u8]) -> Option<[u16; 4]> {
+    let (_, body) = records(symbols).find(|&(kind, _)| kind == S_COMPILE3)?;
+    let mut r = Reader::at(body, 14);
+    Some([r.u16()?, r.u16()?, r.u16()?, r.u16()?])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

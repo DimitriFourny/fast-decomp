@@ -64,6 +64,26 @@ binaries) and fails eight Darwin-specific tests of `fd-libdata`. That is the rea
 fast-decomp should judge it, in particular for the facts derived from the macOS SDK, whose
 license restricts the use of the SDK itself.
 
+## Library signatures (`crates/fd-libid/data/msvc/`)
+
+Signature files for recognising statically linked MSVC runtime functions
+([internals/LIBID.md](internals/LIBID.md)): hashes of each function's code (with the addresses
+the linker places zeroed), of the data it refers to and of the names it calls, its length, name
+and library. No code or data bytes. Embedded in the executable unless `fd-libid` is built
+without its `msvc-signatures` feature.
+[`crates/fd-libdata/NOTICE.md`](../crates/fd-libdata/NOTICE.md#library-signatures-cratesfd-libiddatamsvc)
+gives the full provenance; in short:
+
+| Files | Derived from | Terms of the source |
+| --- | --- | --- |
+| `msvc-vc-*.libsig`, `msvc-ucrt-*.libsig` | the Microsoft runtime code statically linked into six open-source programs of the corpus (OpenTTD, OpenRCT2, GZDoom, SumatraPDF, two OBS Studio executables), named by those programs' published PDBs | the programs: GPL-2.0 / GPL-3.0; the runtime code in them: Microsoft's, under the Visual Studio redistribution terms |
+| `msvc-vc-*.libsig` | the redistributable Visual C++ runtime DLLs of conda-forge's `vc14_runtime` 14.29.30139, 14.38.33135, 14.44.35211 and 14.51.36247, with their PDBs from Microsoft's public symbol server | the DLLs: the Visual C++ redistributable licence; the PDBs: the symbol server's terms of use |
+
+These files are derived from Microsoft's binaries and symbols: whether they may be
+redistributed is for whoever distributes fast-decomp to decide (they are kept in a directory of
+their own and behind a feature so that a release can leave them out). That is the reasoning of
+the notice, not a legal opinion.
+
 ## Test fixtures and test sources
 
 Committed under `crates/*/tests/`; all were written for this project (MIT) and the binaries are

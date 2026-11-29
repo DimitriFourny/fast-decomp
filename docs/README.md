@@ -44,6 +44,7 @@ validity arguments, what it measured, and its limits; the code follows them.
 | [CORE.md](internals/CORE.md) | `fd-core` | ids, addresses, diagnostics, the function graph handed from discovery to the lifter |
 | [IMAGE.md](internals/IMAGE.md) | `fd-image` | PE, ELF and Mach-O loading: mappings, sections, symbols, imports, relocations, function hints |
 | [LIBDATA.md](internals/LIBDATA.md) | `fd-libdata` | library prototypes, record layouts, `noreturn` functions, constants, and where they come from |
+| [LIBID.md](internals/LIBID.md) | `fd-libid` | recognising statically linked library functions by their code: signatures, files, matching, the shipped files, measurements |
 | [DISCOVERY.md](internals/DISCOVERY.md) | `fd-discover` | finding functions and their control-flow graphs, jump tables, `noreturn`, stack depth as evidence |
 | [MSVC.md](internals/MSVC.md) | several | what MSVC-built programs need: chained unwind records, funclets, thunks, the stack cookie |
 | [IR.md](internals/IR.md) | `fd-ir` | the intermediate representation: model, text form, verifier, interpreter |
