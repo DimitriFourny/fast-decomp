@@ -217,7 +217,7 @@ pub(crate) struct SlotFamily {
 ///   are told so (the third result) and their demand is `Unused` unless a direct caller reads
 ///   the register;
 /// - otherwise an implementation that prints its value whatever its callers do (`prints`), or a
-///   call site through the slot that computes with the result, is a `likely` use for the
+///   call site through the slot that stores, tests or passes on the result, is a `likely` use for the
 ///   implementations that belong to this slot alone (a function folded into several slots says
 ///   nothing about any one).
 ///

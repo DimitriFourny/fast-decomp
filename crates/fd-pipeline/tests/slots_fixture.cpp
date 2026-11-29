@@ -1,6 +1,6 @@
 // One answer per virtual slot (`tests/slots.rs`, INTERFACE.md section 5): the implementations
 // of `read` and of `fire` are the same machine code shape (a jump to `helper`), which leaves
-// `helper`'s result in the result register. A call site through the slot `read` uses the
+// `helper`'s result in the result register. A call site through the slot `read` stores the
 // result; no site of `fire` does (the sites are in virtual methods, whose receiver's class the
 // first pass knows). Built with the host `c++ -O2 -fno-devirtualize
 // -fno-devirtualize-speculatively` and read with MSVC's rule for unread results
@@ -9,6 +9,7 @@
 #define NOINLINE __attribute__((noinline))
 
 static volatile long k = 3;
+static volatile long last;
 extern "C" NOINLINE long helper(long x) { return x * k + 1; }
 
 struct Base {
@@ -16,7 +17,11 @@ struct Base {
     NOINLINE virtual ~Base() {}
     NOINLINE virtual long read() const { return helper(x); }
     NOINLINE virtual void fire() const { helper(x + 7); }
-    NOINLINE virtual long twice() const { return read() * 2; }
+    NOINLINE virtual long twice() const {
+        long r = read();
+        last = r;
+        return r * 2;
+    }
     NOINLINE virtual void go() const {
         fire();
         fire();

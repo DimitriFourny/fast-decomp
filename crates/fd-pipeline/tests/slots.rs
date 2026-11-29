@@ -32,7 +32,7 @@ fn declaration(session: &Session, sink: &MemorySink, name: &str) -> String {
 #[test]
 fn the_implementations_of_a_slot_agree_with_its_call_sites() {
     let Some((session, sink)) = run(Some(Compiler::Msvc)) else { return };
-    // The site in `twice` multiplies what `read` returns: both implementations print it.
+    // The site in `twice` stores what `read` returns: both implementations print it.
     for name in ["Base::read", "Derived::read"] {
         let line = declaration(&session, &sink, name);
         assert!(!line.starts_with("void "), "{name}: {line}");
@@ -45,7 +45,7 @@ fn the_implementations_of_a_slot_agree_with_its_call_sites() {
     // The caller prints the call's value.
     let id = session.select(Selector::Name("Base::twice")).expect("twice");
     let twice = sink.text(id).expect("a text");
-    assert!(twice.contains("* 2") || twice.contains("<< 1") || twice.contains("+ v"), "{twice}");
+    assert!(twice.contains("vf2_read(this)") && twice.contains(" = v"), "{twice}");
 }
 
 /// The same program read as gcc's: a callee's result left in the register is printed when the

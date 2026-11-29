@@ -653,8 +653,9 @@ never deleting computation). (2) Otherwise an implementation that prints its val
 callers do makes the weak candidates of the slot print theirs, when they belong to that slot
 alone: a function folded into the tables of several slots (identical code folding) says nothing
 about any one of them (GZDoom: 22 `void` against 4 for the folded ones). (3) A call site through
-the slot that computes with the result does the same; a site that only returns the result is not
-followed (1 value in 10). Rule 1 applies to MSVC code only (`agree`); on gcc and clang code the
+the slot whose function stores or tests the result, or passes it as a proven argument
+(`ResultUse::Semantic`), does the same; a site that only returns the result, changed or not,
+is not followed (of the implementations such sites reach, 1 in 10 returns a value). Rule 1 applies to MSVC code only (`agree`); on gcc and clang code the
 functions it would change print their value by the family's rule and no truth was measured.
 Only the sites whose receiver's class the first pass knows are attached to a slot.
 
