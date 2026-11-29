@@ -930,6 +930,17 @@ instead of once per block; fixed (output unchanged).
 
 ## 8. Limits
 
+- A tail call's stack argument slot that the jumping function neither writes nor reads has no
+  value in the IR: it prints `__unset(stack_30)` although the callee gets the jumper's own
+  incoming argument, and the jumper's parameter list does not show that argument
+  (`jumps_to_six` of `tests/fixtures/msvc_sigs.s`).
+- A callee's unread parameter position prints `__noarg` even where the caller sets the register
+  (`this` reloaded from its home slot before a jump to a method that does not read it): the
+  call's snapshot holds only what the callee reads.
+- Weak result candidates of functions reached only through pointers print `void` on Win64
+  (section 5); one answer per virtual slot, from its implementations and its call sites, is not
+  computed.
+
 - Reads are noisy through unknown callees: an indirect call reads every argument register, so a
   function that passes its untouched entry registers to one (mutex hooks, `aSyscall` in SQLite)
   reads them all, and its callers pass theirs. Sound, and it keeps call snapshots near the default
