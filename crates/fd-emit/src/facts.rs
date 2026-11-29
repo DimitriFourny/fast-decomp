@@ -164,6 +164,13 @@ pub struct UnsetArg {
     /// Its position in the printed argument list (counting the `args` before it).
     pub position: u32,
     pub loc: ParamLoc,
+    /// A stack position the callee does not read (printed `__noarg`, as every register
+    /// position here); otherwise a stack argument prints `__unset(stack_..)`.
+    pub noarg: bool,
+    /// A stack argument that is the content of a frame slot at the call (entry offset, bytes):
+    /// printed as that slot's variable (a local, or the function's own stack parameter) rather
+    /// than `__unset(..)`.
+    pub slot: Option<(i64, u32)>,
 }
 
 /// A type and a name for the variable that holds a value.

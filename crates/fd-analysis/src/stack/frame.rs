@@ -128,6 +128,10 @@ pub struct StackArg {
     /// The stored value and the store, which stays in the IR.
     pub value: Inst,
     pub store: Inst,
+    /// Nothing but the call can read what the store writes: its slot is never loaded and no
+    /// frame address that escapes points into it, so the store would be dead if it were no
+    /// argument. (A slot whose address is taken, a temporary passed by reference, is not.)
+    pub only_argument: bool,
 }
 
 /// The stack facts of one `Call`.
@@ -136,8 +140,14 @@ pub struct CallFrame {
     pub inst: Inst,
     /// Entry offset of the stack pointer at the call, when provable on the entry base.
     pub sp: Option<i64>,
+    /// The stack pointer is no frame offset (after a dynamic allocation): the offsets of `args`
+    /// are from the call's stack pointer, not from the entry's.
+    pub relative: bool,
+    /// Bit `k`: some store of the function writes the position `sp + shadow + 8k` exactly
+    /// (whether or not it reaches the call).
+    pub written: u32,
     /// The call's prepared stack arguments: `FrameInfo::stack_args[args.0 .. args.0 + args.1]`, in
-    /// argument order, stopping at the first position without a store.
+    /// argument order; a position without a store is left out.
     pub args: (u32, u32),
     /// Upper end (exclusive entry offset) of the possible argument area: the lowest slot live after
     /// the call, capped at 0.
@@ -215,6 +225,8 @@ pub struct FrameInfo {
     pub canary: Option<Canary>,
     pub premises: Premises,
     pub diagnostics: Vec<Diagnostic>,
+    /// TEMP diagnostic: positions written but not attached, with the reason.
+    pub misses: Vec<(Inst, i64, super::exits::Reach)>,
 }
 
 impl FrameInfo {
@@ -236,6 +248,7 @@ impl FrameInfo {
         self.canary = None;
         self.premises = Premises::default();
         self.diagnostics.clear();
+        self.misses.clear();
     }
 
     /// Drops what refers to instructions that are gone (re-simplification removed them: an exit in

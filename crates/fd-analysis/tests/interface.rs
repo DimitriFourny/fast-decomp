@@ -839,6 +839,194 @@ fn win64_fifth_argument() {
     assert_eq!(run.call(0).evidence, Evidence::Proven);
 }
 
+/// A Win64 callee with four register positions and `slots` stack slots, of which those of
+/// `unread` it does not read.
+fn win64_stack_callee(slots: u8, unread: u32) -> Summary {
+    Summary {
+        known: true,
+        reads: RegSet::from_regs(&[RCX, RDX, R8, R9]),
+        writes: RegSet::from_regs(&[RAX]),
+        clobbers: WIN64.call_clobbers.difference(RegSet::from_regs(&[RAX])),
+        stack_bytes: 8 * u32::from(slots),
+        params: ParamShape {
+            present: 0b1111,
+            stack_slots: slots,
+            stack_unread: unread,
+            ..ParamShape::default()
+        },
+        result: ResultShape { kind: ResultKind::Value, reg: Some(RAX), bits: 32, ..ResultShape::default() },
+        ..Summary::default()
+    }
+}
+
+/// The store that reaches a call at a stack position, in a block before the call's (an argument
+/// prepared before a test): the call's fifth argument. Until the walk followed every path, only
+/// the call's own block was looked at and the argument printed `__unset(stack_28)`.
+#[test]
+fn win64_stack_argument_stored_in_a_dominating_block() {
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, win64_stack_callee(1, 0)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffc8
+          v3:64 = add v1, v2
+          v4:64 = const 0x20
+          v5:64 = add v3, v4
+          v6:64 = const 5
+          store v5, v6
+          v7:1 = icmp.eq v0, v6
+          branch v7, b1, b2
+        b1:
+          v8:64 = const 1
+          v9:64 = const 0x2000
+          v10 = call v9 direct=0x2000 [rcx=v0, rdx=v8, r8=v8, r9=v8, rsp=v3] -> {rax} clobbers {r10, r11, zf}
+          v11:64 = calldef v10, rax
+          v12:64 = const 8
+          v13:64 = add v1, v12
+          return [rax=v11, rsp=v13]
+        b2:
+          v14:64 = const 8
+          v15:64 = add v1, v14
+          return [rax=v6, rsp=v15]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!(
+        (args[4].loc, args[4].value.map(|v| run.func.const_u64(v))),
+        (Loc::Stack(0x28), Some(Some(5)))
+    );
+}
+
+/// A store through a pointer that is no frame address does not write the argument positions
+/// between the stores that prepare them and the call (P8(a)), even when a frame address escapes
+/// (`&local` passed in `r9`): MSVC schedules `this->field = 0` between them.
+#[test]
+fn win64_stack_argument_past_a_store_through_a_pointer() {
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, win64_stack_callee(1, 0)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffb8
+          v3:64 = add v1, v2
+          v4:64 = const 0x20
+          v5:64 = add v3, v4
+          v6:64 = const 5
+          store v5, v6
+          v7:64 = const 0
+          store v0, v7
+          v8:64 = const 0x30
+          v9:64 = add v3, v8
+          store v9, v7
+          v10:64 = const 0x2000
+          v11 = call v10 direct=0x2000 [rcx=v0, rdx=v7, r8=v7, r9=v9, rsp=v3] -> {rax} clobbers {r10, r11, zf}
+          v12:64 = calldef v11, rax
+          v13:64 = const 0x48
+          v14:64 = add v1, v13
+          return [rax=v12, rsp=v14]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!(args[4].value.map(|v| run.func.const_u64(v)), Some(Some(5)));
+}
+
+/// After a dynamic allocation the stack pointer is no frame offset; the positions of a call are
+/// then offsets from its stack pointer's value, written by stores addressed from that value.
+#[test]
+fn win64_stack_argument_after_alloca() {
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, win64_stack_callee(1, 0)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffc8
+          v3:64 = add v1, v2
+          v4:64 = sub v3, v0
+          v5:64 = const 0x20
+          v6:64 = add v4, v5
+          v7:64 = const 5
+          store v6, v7
+          v8:64 = const 0x2000
+          v9 = call v8 direct=0x2000 [rcx=v0, rdx=v7, r8=v7, r9=v7, rsp=v4] -> {rax} clobbers {r10, r11, zf}
+          v10:64 = calldef v9, rax
+          v11:64 = const 8
+          v12:64 = add v1, v11
+          return [rax=v10, rsp=v12]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert_eq!(args[4].value, Some(run.func.args(args[4].store.unwrap())[1]));
+    assert!(!args[4].store_removable);
+}
+
+/// A stack slot the callee lists but does not read (an unused slot below a read one) passes
+/// nothing when the call stores nothing there (`unread`, printed `__noarg`); the read one after
+/// it takes its store. A store beyond a list that reaches the stack is a further argument
+/// (`likely`): the callee hands it on, or does not read it.
+#[test]
+fn win64_unread_stack_slot_and_one_beyond_the_list() {
+    let mut callees = Callees::default();
+    callees.summaries.push((0x2000, win64_stack_callee(2, 0b01)));
+    let run = run_with(
+        "
+        b0:
+          v0:64 = entryreg rcx
+          v1:64 = entryreg rsp
+          v2:64 = const 0xffffffffffffffb8
+          v3:64 = add v1, v2
+          v4:64 = const 0x28
+          v5:64 = add v3, v4
+          v6:64 = const 6
+          store v5, v6
+          v7:64 = const 0x30
+          v8:64 = add v3, v7
+          v9:64 = const 7
+          store v8, v9
+          v10:64 = const 1
+          v11:64 = const 0x2000
+          v12 = call v11 direct=0x2000 [rcx=v0, rdx=v10, r8=v10, r9=v10, rsp=v3] -> {rax} clobbers {r10, r11, zf}
+          v13:64 = calldef v12, rax
+          v14:64 = const 0x48
+          v15:64 = add v1, v14
+          return [rax=v13, rsp=v15]
+        ",
+        &WIN64,
+        &callees,
+        None,
+    );
+    let args = run.facts.interface.call_args(run.call(0));
+    let stack: Vec<_> =
+        args[4..].iter().map(|a| (a.loc, a.value.and_then(|v| run.func.const_u64(v)), a.unread)).collect();
+    assert_eq!(
+        stack,
+        [
+            (Loc::Stack(0x28), None, true),
+            (Loc::Stack(0x30), Some(6), false),
+            (Loc::Stack(0x38), Some(7), false)
+        ]
+    );
+    assert_eq!(run.call(0).evidence, Evidence::Likely);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Variadic functions.
 

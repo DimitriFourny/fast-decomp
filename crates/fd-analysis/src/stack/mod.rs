@@ -13,6 +13,7 @@ mod slots;
 use fd_ir::{AbiDesc, Cfg, DomTree, Function, Op};
 
 pub use canary::{CanaryFacts, CanarySource};
+pub use exits::Reach;
 pub use frame::{
     AlignedBase, Area, Balance, Base, CallFrame, Canary, ExitFrame, FrameInfo, MemoryReason, Premises, Slot,
     SlotKind, StackArg, StackInput,
@@ -165,7 +166,7 @@ pub(crate) fn analyze_stack_with_cfg(
     exits::narrow_exits(func, &s.cfg, abi, &s.classifier.vals, &s.scan, out, &mut s.exits);
     stats.changed |= out.exits.len() > before
         && out.exits.iter().any(|e| !e.preserved.is_empty() || e.balance == Balance::Balanced);
-    exits::call_facts(func, abi, &s.classifier.vals, &s.scan, &s.live, out, &mut s.exits);
+    exits::call_facts(func, &s.cfg, abi, &s.scan, &s.live, out, &mut s.exits);
     describe(func, abi, ctx.escape_rule, &s.scan, &s.live, out, &mut stats);
     stats
 }

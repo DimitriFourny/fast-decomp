@@ -1129,7 +1129,12 @@ fn variadic_narrow_unset_and_prepared_stores() {
             likely: false,
         },
     ];
-    let unset = [fd_emit::UnsetArg { position: 1, loc: ParamLoc::Reg(fd_ir::test_isa::R3) }];
+    let unset = [fd_emit::UnsetArg {
+        position: 1,
+        loc: ParamLoc::Reg(fd_ir::test_isa::R3),
+        noarg: false,
+        slot: None,
+    }];
     let (call, value, store) = (Inst::from_u32(11), Inst::from_u32(6), Inst::from_u32(9));
     let stores = [store];
     let calls = [CallFact {

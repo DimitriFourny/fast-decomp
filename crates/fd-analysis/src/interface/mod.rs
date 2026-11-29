@@ -68,6 +68,10 @@ pub struct ParamShape {
     pub double: u16,
     /// Incoming stack argument slots of 8 bytes (positions after the register arguments).
     pub stack_slots: u8,
+    /// Stack slots of the list (bit `k`: the slot `k` after the register positions) the function
+    /// does not read: unused slots below a read one. A call passes nothing there unless it
+    /// stores a value for it.
+    pub stack_unread: u32,
     /// The function is variadic: the present slots are its fixed parameters, followed by `...`.
     pub variadic: bool,
     /// Variadic (System V): the function reads the vector argument registers only when `al` is
@@ -436,8 +440,17 @@ pub struct Param {
 pub struct Arg {
     pub loc: Loc,
     /// The value passed: a snapshot operand, or the stored value of a prepared stack argument.
-    /// `None`: the location was not found written (printed as unknown).
+    /// `None`: the location was not found written (printed as unknown), or, for a register and
+    /// for a stack slot marked `unread`, the callee does not read it and the call sets nothing
+    /// there (printed `__noarg`).
     pub value: Option<Inst>,
+    /// A stack slot of the callee's list that the callee does not read.
+    pub unread: bool,
+    /// A stack argument without one store that reaches the call: the frame slot (entry offset,
+    /// bytes) whose content at the call the callee reads there. The text prints that slot's
+    /// variable (`f(.., local_20)` after `if (c) local_20 = a; else local_20 = b;`; a tail
+    /// call's own incoming argument, handed on, prints as that parameter).
+    pub slot: Option<(i64, u32)>,
     /// The prepared stack-argument store this argument claims.
     pub store: Option<Inst>,
     /// The store may be left out of the statement list (see INTERFACE.md, "Prepared stores").
