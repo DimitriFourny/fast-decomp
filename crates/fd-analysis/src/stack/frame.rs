@@ -110,6 +110,12 @@ pub struct ExitFrame {
     /// Snapshot registers (kept) that hold `undef.clobber` of themselves: left by a call, not a
     /// result. For the interface stage, which decides results.
     pub clobbered: RegSet,
+    /// Callee-saved registers (kept in the snapshot) that this exit reloads from a frame slot of
+    /// the shape of their saved-register slot (every store of the slot writes the register's
+    /// entry value) that could not be promoted: an escape points at it, or it is not a slot on
+    /// the entry base. Not proven to hold the entry value; by premises P1 and P8(b) they do, and
+    /// the interface stage says so (INTERFACE.md section 2).
+    pub restored: RegSet,
 }
 
 /// A prepared stack argument candidate of a call: the latest store to an argument position.
@@ -168,6 +174,9 @@ pub struct Premises {
     pub call_frame: bool,
     /// P8(b): a saved-register slot was promoted while a frame address escapes, or its store removed.
     pub compiler_slots: bool,
+    /// P1/P8(b): an exit reloads a callee-saved register from its saved-register slot, which was
+    /// not promoted (`ExitFrame::restored`): the register is called preserved by those premises.
+    pub reloaded_saves: bool,
     /// P8(c) with the floor rule: a slot below an escape's floor was promoted.
     pub escape_floor: bool,
     /// P9: a stack protector was removed.
@@ -196,6 +205,11 @@ pub struct FrameInfo {
     /// Every exit is balanced (and there is at least one exit).
     pub balanced: bool,
     pub calls: Vec<CallFrame>,
+    /// The tail calls made with the stack pointer at its entry value: `sp` is the offset a
+    /// call instruction there would have (`return_address_bytes`), so that an argument's
+    /// position is computed as for a call, and `args` the stores into the function's own
+    /// incoming argument slots, which are the tail callee's (STACK.md section 5).
+    pub tail_calls: Vec<CallFrame>,
     pub stack_args: Vec<StackArg>,
     pub inputs: Vec<StackInput>,
     pub canary: Option<Canary>,
@@ -216,6 +230,7 @@ impl FrameInfo {
         self.exits.clear();
         self.balanced = false;
         self.calls.clear();
+        self.tail_calls.clear();
         self.stack_args.clear();
         self.inputs.clear();
         self.canary = None;

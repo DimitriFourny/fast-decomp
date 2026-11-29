@@ -68,6 +68,18 @@ pub(crate) trait Cursor {
     /// (premise P4: a call returns with the stack pointer where it was) unless they clobber the
     /// scratch register set earlier in the straight-line decode since the last `seek`.
     fn stack_op(&mut self) -> Option<StackOp>;
+    /// The constant the first (`index` 0) or second (1) integer argument register of the
+    /// image's convention for imports holds at the call or jump just decoded, when the
+    /// straight-line decode since the last `seek` shows it (`mov edx, 1` with no write of the
+    /// register since), and the address of the instruction the constant comes from: the fact
+    /// holds only while no other path joins the code between that instruction and this one.
+    /// For the calls whose argument decides whether they return (DISCOVERY.md, "noreturn").
+    fn argument_constant(&self, _index: usize) -> Option<(u64, u64)> {
+        None
+    }
+    /// Says that the call just decoded returned the constant `value` in the result register
+    /// (`GetCurrentProcess`: the pseudo handle).
+    fn set_result(&mut self, _value: u64) {}
 }
 
 /// The effect of one instruction on the stack pointer and the frame register (x86: `rbp`), for

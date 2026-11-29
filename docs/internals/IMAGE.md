@@ -26,6 +26,7 @@ for w in image.warnings() { eprintln!("{w}"); }
 | Accessor | Content |
 | --- | --- |
 | `format()`, `arch()`, `abi()` | `Pe`/`Elf`/`MachO`; `X86_64`/`Aarch64`; `Win64`/`SysV`/`Darwin` |
+| `toolchain()` | `Toolchain { compiler, evidence }`: the compiler family (`Msvc`, `Gnu`, `Unknown`) and what in the file says so; see *Compiler family* |
 | `image_base()` | PE `ImageBase`; lowest `PT_LOAD` page of an ELF (0 for PIE); address of the Mach-O header |
 | `entry_points()`, `entry()` | `EntryPoint { va, kind }` in file order, `Main` first; no duplicates |
 | `mappings()`, `mapping_at(va)` | sorted, disjoint `Mapping { va, mem_size, file_off, file_size, perm }` |
@@ -68,6 +69,38 @@ not UTF-8 is cut at its first invalid byte. ELF `.symtab` names of versioned sym
 
 Fat Mach-O files: the first arm64 slice is loaded. File offsets (`Mapping::file_off`,
 `Section::file_off`, `va_to_file_offset`) are always offsets in the whole file.
+
+## Compiler family
+
+`Image::toolchain()` says which compiler family made the image, from what the file still says
+(`toolchain.rs`; computed on each call, the pipeline's session keeps it). The ABI fixes the
+calling convention; the family tells later stages what the compiler may have done to a
+function's interface (INTERFACE.md section 5: gcc and clang remove the result of a local
+function nobody reads, Microsoft's compiler without link-time code generation does not). The
+first rule that applies:
+
+| | Evidence | Family |
+| --- | --- | --- |
+| 1 | an ELF or Mach-O file | `Gnu` (gcc or clang; they are not told apart) |
+| 2 | a PE with a Rich header (`DanS` ^ key … `Rich` key between the DOS stub and the PE header: only Microsoft's linker writes it) | `Msvc` |
+| 3 | a PE importing `libgcc_s_*`, `libstdc++*`, `libwinpthread*` or `libc++.dll` | `Gnu` |
+| 4 | a PE whose data holds `Mingw-w64 runtime failure` (the mingw-w64 runtime's pseudo-relocation code, linked into every program built for it) or `GCC: (` (gcc's identification comments); at most 256 MB of data is searched | `Gnu` |
+| 5 | a PE whose linker version is 2.x (GNU ld) | `Gnu` |
+| 6 | a PE importing `vcruntime*`, `msvcp*` or `msvcr<N>` (not `msvcrt.dll`, which mingw uses) | `Msvc` |
+| 7 | a PE whose linker version is 6 or more (Microsoft's linker with the Rich header removed, or lld-link, which writes 14.0), without any of the GNU marks | `Msvc` |
+| 8 | anything else (a packed file, a hand-made header) | `Unknown` |
+
+Limits. clang-cl is **not** told from Microsoft's compiler: it uses the same runtime and
+linker, and its objects add nothing to the Rich header that the runtime's own objects do not;
+such a program is `Msvc`, although clang does remove a local function's unread result. A
+program built with zig or clang for mingw-w64 and linked by lld has linker version 14.0 and no
+Rich header: rule 4 makes it `Gnu` (`corpus/bin/sqlite-pe-O2.exe`); without the runtime (a
+`-nostdlib` DLL, the test fixtures) rule 7 makes it `Msvc`. Rules 2 to 7 can be overridden:
+`--compiler msvc|gnu` on every command (`Options::compiler`). `fast-decomp info` prints the
+family and the rule (`compiler     msvc (the Rich header of Microsoft's linker)`). Measured: the
+three MSVC games and ninja by rule 2; Godot (gcc, mingw-w64), the corpus's three PE builds by
+rule 4; the search costs 4 ms of CPU on Godot's 30 MB of data, nothing on a PE with a Rich
+header.
 
 ## Address translation
 

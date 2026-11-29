@@ -143,6 +143,12 @@ pub struct ResultShape {
     /// tail call): a value the callers may not use, the classic false result. Return demand
     /// decides these.
     pub forwarded: bool,
+    /// `Value`, `likely`: the register holds a value at every returning exit, but nothing in
+    /// the function shows that it was put there for the caller (every exit leaves there a
+    /// callee's result or a value the function uses for something else). A candidate only: the
+    /// function prints `void` unless a caller reads the register (INTERFACE.md section 3, "The
+    /// function's result").
+    pub weak: bool,
 }
 
 /// What a caller may assume about one function. `Summary::default()` (not `known`) means nothing:
@@ -371,6 +377,15 @@ pub struct InterfaceContext<'a> {
     /// What the callers do with the result registers (a second pass over the program supplies
     /// it).
     pub result_demand: ResultDemands,
+    /// The program's compiler keeps a result no caller reads (MSVC without link-time code
+    /// generation cannot change a function's interface; gcc and clang drop the computation of
+    /// a local function's unused result). Set by the pipeline by the program's compiler family
+    /// (`fd_image::Toolchain`), not by its ABI: gcc code on Win64 (mingw) takes the other rule. When set, a
+    /// value set for the caller stays the result although every known caller ignores it, and a
+    /// weak candidate ([`ResultShape::weak`]) whose callers are not all known prints `void`;
+    /// when not, a `likely` value no caller can read prints `void` and a weak candidate with
+    /// unknown callers prints its value. Both measured (INTERFACE.md section 5).
+    pub weak_unread_void: bool,
     /// Argument slots (`ParamShape` numbering) that every direct caller sets for the function
     /// although the function only passes them on to code without a summary (a second pass over
     /// the program supplies it): `likely` parameters (INTERFACE.md section 3, "Passed-on
@@ -479,6 +494,23 @@ pub struct CallArgs {
     /// looks like this, and so does a constant still there from `rep stos`). Return demand
     /// counts such a call as setting the slot when another direct call sets it.
     pub extra_constant: u16,
+    /// Of the same slots, those that hold a value (no constant) the code put there again after
+    /// the last call or effect that changed the register, without the call being its only use
+    /// (`lea rdx, [rbp+0x17]` of an address an earlier call took too).
+    pub extra_set_again: u16,
+    /// Of the same slots, those that hold none of these: a value the function made (no leftover of
+    /// the register: not its entry value, nor what a call left there) that the two rules above
+    /// cannot tie to this call (a value with other uses, one made in another block). Return
+    /// demand takes such a call as no evidence against the slot where the program's compiler
+    /// compiles each function for callers it cannot see (`demand::passed_on_params`).
+    pub extra_prepared: u16,
+    /// Of the same slots (the integer ones), those that hold the function's own entry value of
+    /// an integer argument register, unchanged or through copies of its low bits (`mov ebx,
+    /// edx` … `mov edx, ebx`): four bits per slot, the function's slot plus one in the low three
+    /// (zero for none), the fourth set when the value never left its own register.
+    /// A callee that gains the slot as a passed-on parameter gives the function its own
+    /// (`demand::passed_on_params`, to a fixpoint).
+    pub extra_forwards: u32,
     /// The callee's list is "at least these" (`ParamShape::extra`): it may read argument
     /// registers this call does not print. Also set for a `presented` call (lifted with the
     /// ABI's defaults, its snapshot keeps every argument register the text does not show).
@@ -490,6 +522,8 @@ pub struct CallArgs {
     /// The text shows the callee's parameters from its summary ([`CalleeFacts::presented`]);
     /// the call was lifted without it (`callee` is `Unknown`, `args` the guessed list).
     pub presented: bool,
+    /// The list is the prepared-prefix guess of a callee nothing is known about.
+    pub guessed: bool,
 }
 
 /// What a caller does with one result register of a callee after the call, strongest last.
@@ -519,6 +553,14 @@ pub struct FuncResult {
     /// The other first result register (`xmm0` beside `rax`, or the reverse), printed too: it
     /// holds a value computed for the result (presentation only; the summary's shape names one).
     pub also: Option<RegId>,
+    /// The function prints `void` (`likely`) although `candidate.reg` holds a value at every
+    /// returning exit: a weak candidate ([`ResultShape::weak`]) that no known caller reads.
+    /// Callers see the candidate (`Summary::result`): one that reads the register prints the
+    /// value, and return demand then prints it here too.
+    pub candidate: Option<ResultShape>,
+    /// The printed `likely` value rests on a constant beside a call's result: return demand
+    /// prints `void` when every caller is known and none reads the register.
+    pub unused_voids: bool,
 }
 
 /// Return demand of the ABI's first integer and first vector result register (INTERFACE.md,
@@ -630,7 +672,8 @@ impl Interface {
                     (Loc::Stack(_), Some(store)) => {
                         frame.stack_args.iter().find(|a| a.store == store).map(|a| a.value)
                     }
-                    (Loc::Stack(_), None) => None,
+                    // (A tail call's slot the function did not write: its own entry load.)
+                    (Loc::Stack(_), None) => arg.value.filter(|&v| func.inst_block(v).is_some()),
                 };
             }
         }

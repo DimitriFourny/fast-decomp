@@ -96,8 +96,17 @@ What is left, read by hand:
   `FatalErrorI` 625, `std::_Xlength_error` …); for 251 callees every call site has it. Not used
   as evidence: MSVC emits it after calls of `[[noreturn]]`/`__declspec(noreturn)` functions, but
   nothing documents it, and a hand-written function ending in a returning call followed by
-  padding would match. The block already ends at the `int3` (a breakpoint trap), so nothing
-  wrong is printed; the callers are only not proven noreturn.
+  padding would match. What is proven instead comes from the bodies (DISCOVERY.md, "noreturn":
+  `RaiseException` with the noncontinuable flag and `TerminateProcess` of the current process
+  never return, so the statically linked `_CxxThrowException` and `_invoke_watson` do not, nor
+  what ends in them): 687 functions of OpenTTD instead of 19, and 11,722 of these 13,499 sites
+  end their block at the call. MSVC lays the cold blocks of a function one after the other,
+  each a call of such a function, with one `int3` after the last: until the proof the text ran
+  them together (`sub_140a14a3c(...); sub_140a25cd0(); sub_140a14a3c(...); __trap`), and a
+  function whose last block was reached that way returned with its callee-saved registers
+  unrestored, which made them outputs of its calls. The rest (1,777 sites) ends in the C
+  runtime's `abort`, whose `_exit(3)` is `common_exit(3, 2, 0)`: a body that returns for other
+  arguments.
 
 ## fd-x86
 
@@ -148,6 +157,42 @@ What is left, read by hand:
   there) but noise: printing an argument at the callee's proven parameter width would remove it.
   Structures by value go by hidden reference (ordinary pointer arguments); `__vectorcall` does not
   occur in this image.
+
+### Interfaces on MSVC code (measured against three PDBs)
+
+What MSVC's code generation changes for the interface stage, each with its rule and its test
+(`crates/fd-pipeline/tests/msvc_sigs.rs`, a hand-written fixture in MSVC's shapes); the numbers
+are in INTERFACE.md sections 2, 3 and 5:
+
+- **Frames.** `push`es, then `mov rbp, rsp` (or `lea rbp, [rsp-N]`): the frame pointer is the
+  address of the last register pushed, and it reaches every callee whose summary reads `rbp`.
+  That is no escape of the save slot (STACK.md section 3, rule 5), and a register reloaded from
+  a save slot the analysis could not follow is preserved by premise (INTERFACE.md section 2):
+  callee-saved registers are no longer outputs of calls.
+- **Results.** MSVC without link-time code generation keeps a result nobody reads and leaves
+  scratch values and callees' results in `rax` of `void` functions; `jmp` ends most small
+  functions. A result must be *set for the caller* or read by one (INTERFACE.md section 3).
+- **Variadic functions.** All four registers are homed and `va_start` takes the address after
+  the last fixed home slot (INTERFACE.md section 3, "Variadic definitions").
+- **Tail calls with stack arguments.** The jumping function writes the outgoing arguments into
+  its own incoming slots (STACK.md section 5).
+- **Lost parameters and arguments.** A function that only hands an argument on (to a virtual
+  call, through a table) reads no register in its own code, and what MSVC's callers hold in the
+  argument registers is evidence that gcc's is not (the compiler compiles each function for
+  callers it cannot see): stack arguments prove the four register positions, the passed-on
+  parameters count every value the callers made, a tail call passes the function's parameters,
+  a virtual call takes the registers set for it (INTERFACE.md section 3).
+- **Virtual slots.** The implementations of a slot have one return type: one proven `void`
+  makes the slot `void`, one that prints its value makes the others print theirs (INTERFACE.md
+  section 5).
+- **Link-time code generation** (OpenRCT2). Premise P1 is about callees *without* a summary;
+  a direct callee is described by its body, so a callee LTCG knows not to change `rdx` or `r8`
+  is handled like gcc's IPA-RA (ARCHITECTURE.md lesson 5). What LTCG changes beyond that is the
+  interface itself: a parameter the callee does not read is not passed (the PDB prototype still
+  lists it), and internal functions may take arguments in other registers. The first shows as
+  "fewer" parameters and arguments than the prototype on both tools; the second as an input
+  named after its register (`uint64_t r10; // = r10 at entry`), never as an invented argument.
+  Not measured separately.
 
 ## fd-data
 

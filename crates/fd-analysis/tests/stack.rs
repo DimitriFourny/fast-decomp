@@ -617,3 +617,99 @@ fn store_reaching_a_call_through_a_merge_stays() {
     assert_eq!(run.stats.stack.stores_kept, 1);
     assert_eq!(memory_ops(&run.after), 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Saved-register slots on MSVC's frames (STACK.md section 3, INTERFACE.md section 2).
+
+/// MSVC's `push rbp; push rbx; mov rbp, rsp`: the frame pointer is the address of the last
+/// register saved, and a callee whose summary reads `rbp` gets it in its snapshot. A frame
+/// address handed on in a callee-saved register is no escape of the save slot it points at:
+/// the slot stays a save slot and `rbx` is proven preserved.
+#[test]
+fn a_frame_pointer_handed_to_a_callee_does_not_reach_the_save_slot() {
+    let run = analyze_win64(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rbp
+          v2:64 = entryreg rbx
+          v3:64 = const 0xfffffffffffffff8
+          v4:64 = add v0, v3
+          store v4, v1
+          v5:64 = const 0xfffffffffffffff0
+          v6:64 = add v0, v5
+          store v6, v2
+          v7:64 = const 0xffffffffffffffc0
+          v8:64 = add v0, v7
+          v9:64 = const 0x2000
+          v10 = call v9 direct=0x2000 [rbp=v6, rsp=v8] -> {rax}
+          v11:64 = load v6
+          v12:64 = load v4
+          v13:64 = const 8
+          v14:64 = add v0, v13
+          return [rbx=v11, rbp=v12, rsp=v14]
+        ",
+    );
+    assert_eq!(run.slot(-16).kind, SlotKind::Saved(RBX));
+    assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBP));
+    assert!(run.frame.preserved.contains(RBX) && run.frame.preserved.contains(RBP));
+    assert!(run.frame.exits[0].restored.is_empty());
+}
+
+/// The same address in an argument register is an escape of the slot: it stays memory, and
+/// the reload at the exit is recorded (`ExitFrame::restored`): the register is preserved by
+/// premises P1 and P8(b), not by proof, and the frame says so.
+#[test]
+fn a_reload_from_an_escaped_save_slot_is_preserved_by_premise() {
+    let run = analyze_win64(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v2:64 = entryreg rbx
+          v5:64 = const 0xfffffffffffffff8
+          v6:64 = add v0, v5
+          store v6, v2
+          v7:64 = const 0xffffffffffffffc8
+          v8:64 = add v0, v7
+          v9:64 = const 0x2000
+          v10 = call v9 direct=0x2000 [rcx=v6, rsp=v8] -> {rax}
+          v11:64 = load v6
+          v13:64 = const 8
+          v14:64 = add v0, v13
+          return [rbx=v11, rsp=v14]
+        ",
+    );
+    assert!(matches!(run.slot(-8).kind, SlotKind::Memory(_)), "{:?}", run.slot(-8));
+    assert!(!run.frame.preserved.contains(RBX));
+    assert!(run.frame.exits[0].restored.contains(RBX));
+    assert!(run.frame.premises.reloaded_saves);
+}
+
+/// A call made after the stack pointer moved by a run-time amount (`alloca`): its stack pointer
+/// is not provable, and a save slot, which lies above every call's stack pointer (P8(b)), is
+/// not "below the call".
+#[test]
+fn a_save_slot_lies_above_a_call_whose_stack_pointer_is_unknown() {
+    let run = analyze_win64(
+        "
+        b0:
+          v0:64 = entryreg rsp
+          v1:64 = entryreg rcx
+          v2:64 = entryreg rbx
+          v5:64 = const 0xfffffffffffffff8
+          v6:64 = add v0, v5
+          store v6, v2
+          v7:64 = const 0xffffffffffffffc8
+          v8:64 = add v0, v7
+          v15:64 = sub v8, v1
+          v9:64 = const 0x2000
+          v10 = call v9 direct=0x2000 [rsp=v15] -> {rax}
+          v11:64 = load v6
+          v13:64 = const 8
+          v14:64 = add v0, v13
+          return [rbx=v11, rsp=v14]
+        ",
+    );
+    assert_eq!(run.slot(-8).kind, SlotKind::Saved(RBX));
+    assert!(run.frame.preserved.contains(RBX));
+}

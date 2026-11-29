@@ -82,6 +82,12 @@ impl Image {
         self.t.abi
     }
 
+    /// The compiler family that made the image, read from the file on each call (a PE without
+    /// a Rich header has its data searched for the GNU runtime's strings): keep the answer.
+    pub fn toolchain(&self) -> Toolchain {
+        crate::toolchain::identify(self)
+    }
+
     /// Preferred load address: PE `ImageBase`, the lowest `PT_LOAD` address of an ELF, the address
     /// of the Mach-O header.
     pub fn image_base(&self) -> u64 {

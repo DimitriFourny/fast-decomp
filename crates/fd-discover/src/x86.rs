@@ -27,9 +27,86 @@ pub(crate) struct X86Cursor<'a> {
     loaded: Option<(Register, u64)>,
     /// What [`Cursor::register_slot`] answers for the instruction just decoded.
     call_slot: Option<u64>,
+    /// The constants `rax`, `rcx` and `rdx` hold, as far as the straight-line decode since the
+    /// last `seek` shows (before the instruction just decoded when it is a call or a jump).
+    constants: [Option<(u64, u64)>; 3],
+    /// The instruction just decoded is a call: the next decode forgets the constants, unless
+    /// the caller said what the call returned.
+    after_call: bool,
+}
+
+/// `rax`, `rcx`, `rdx` as indexes of [`X86Cursor::constants`].
+fn tracked(register: Register) -> Option<usize> {
+    match register.full_register() {
+        Register::RAX => Some(0),
+        Register::RCX => Some(1),
+        Register::RDX => Some(2),
+        _ => None,
+    }
 }
 
 impl X86Cursor<'_> {
+    /// Keeps [`X86Cursor::constants`] up to date after a decode. Only instructions without
+    /// implicit register operands keep what is known: anything else forgets everything. A
+    /// call is applied at the next decode, so that its own arguments can be read after it.
+    #[inline]
+    fn track_constants(&mut self) {
+        let instr = &self.instr;
+        let mnemonic = instr.mnemonic();
+        if self.constants == [None; 3] && !matches!(mnemonic, Mnemonic::Mov | Mnemonic::Xor | Mnemonic::Or) {
+            return;
+        }
+        let dest = (instr.op0_kind() == OpKind::Register).then(|| instr.op0_register());
+        let slot = dest.and_then(tracked);
+        let at = instr.ip();
+        let narrow = |register: Register, value: u64| match register.size() {
+            8 => Some(value),
+            4 => Some(value & 0xffff_ffff),
+            _ => None,
+        };
+        match mnemonic {
+            Mnemonic::Mov => {
+                let Some(slot) = slot else { return };
+                let register = instr.op0_register();
+                self.constants[slot] = match instr.op1_kind() {
+                    OpKind::Immediate32 | OpKind::Immediate64 | OpKind::Immediate32to64 => {
+                        narrow(register, instr.immediate(1)).map(|value| (value, at))
+                    }
+                    OpKind::Register if instr.op1_register().size() == register.size() => {
+                        tracked(instr.op1_register())
+                            .and_then(|from| self.constants[from])
+                            .and_then(|(value, set)| narrow(register, value).map(|value| (value, set)))
+                    }
+                    _ => None,
+                };
+            }
+            Mnemonic::Xor if slot.is_some() && instr.op1_kind() == OpKind::Register => {
+                let register = instr.op0_register();
+                let zero = if instr.op1_register() == register { narrow(register, 0) } else { None };
+                self.constants[slot.unwrap_or(0)] = zero.map(|value| (value, at));
+            }
+            Mnemonic::Or if slot.is_some() && instr.op0_register().size() == 8 => {
+                let all_ones = instr.op1_kind() == OpKind::Immediate8to64 && instr.immediate(1) == u64::MAX;
+                self.constants[slot.unwrap_or(0)] = all_ones.then_some((u64::MAX, at));
+            }
+            Mnemonic::Lea
+            | Mnemonic::Movzx
+            | Mnemonic::Movsx
+            | Mnemonic::Movsxd
+            | Mnemonic::Xor
+            | Mnemonic::Or
+            | Mnemonic::And
+            | Mnemonic::Add
+            | Mnemonic::Sub => {
+                if let Some(slot) = slot {
+                    self.constants[slot] = None;
+                }
+            }
+            Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push | Mnemonic::Nop => {}
+            _ => self.constants = [None; 3],
+        }
+    }
+
     /// Keeps [`X86Cursor::loaded`] and [`X86Cursor::call_slot`] up to date after a decode.
     #[inline]
     fn track_loads(&mut self) {
@@ -76,10 +153,15 @@ impl Cursor for X86Cursor<'_> {
         }
         self.scratch = false;
         self.loaded = None;
+        self.constants = [None; 3];
+        self.after_call = false;
     }
 
     #[inline]
     fn step(&mut self) -> Step {
+        if std::mem::take(&mut self.after_call) {
+            self.constants = [None; 3];
+        }
         self.decoder.decode_out(&mut self.instr);
         let instr = &self.instr;
         if instr.is_invalid() {
@@ -116,7 +198,24 @@ impl Cursor for X86Cursor<'_> {
         };
         let len = instr.len() as u32;
         self.track_loads();
+        match flow {
+            Flow::Call(_) | Flow::CallIndirect => self.after_call = true,
+            Flow::Next => self.track_constants(),
+            // Any other transfer: the decode goes on at an address a `seek` names, or on the
+            // not-taken side, where the registers hold what they held.
+            _ => {}
+        }
         Step { len, flow }
+    }
+
+    fn argument_constant(&self, index: usize) -> Option<(u64, u64)> {
+        // `rcx`, `rdx`: the convention of a PE's imports.
+        self.constants.get(index + 1).copied().flatten()
+    }
+
+    fn set_result(&mut self, value: u64) {
+        self.constants = [Some((value, self.instr.ip())), None, None];
+        self.after_call = false;
     }
 
     fn register_slot(&self) -> Option<u64> {
@@ -446,6 +545,8 @@ impl Isa for X86 {
             scratch: false,
             loaded: None,
             call_slot: None,
+            constants: [None; 3],
+            after_call: false,
         }
     }
 
@@ -665,6 +766,59 @@ mod tests {
             at += step.len as usize;
         }
         out
+    }
+
+    /// The constants the argument registers hold at the last instruction of `bytes` (a call or
+    /// a jump), after `result` was given for every earlier call.
+    fn arguments(bytes: &[u8], result: Option<u64>) -> [Option<u64>; 2] {
+        let mut cursor = X86::cursor(bytes, 0x1000);
+        let mut at = 0;
+        loop {
+            let step = cursor.step();
+            at += step.len as usize;
+            if at >= bytes.len() || step.len == 0 {
+                return [0, 1].map(|i| cursor.argument_constant(i).map(|c| c.0));
+            }
+            if let (Flow::Call(_) | Flow::CallIndirect, Some(value)) = (step.flow, result) {
+                cursor.set_result(value);
+            }
+        }
+    }
+
+    /// The arguments that decide whether `RaiseException` and `TerminateProcess` return
+    /// (DISCOVERY.md, "noreturn"): constants set by plain moves, kept across instructions
+    /// without implicit operands, forgotten at anything else.
+    #[test]
+    fn argument_constants() {
+        // mov edx, 1; mov [rsp+0x28], rdi; lea r9, [rsp+0x28]; mov ecx, 0xe06d7363;
+        // lea r8d, [rdx+3]; call [rip+0]: `_CxxThrowException`'s call of RaiseException.
+        let throw = [
+            0xba, 1, 0, 0, 0, 0x48, 0x89, 0x7c, 0x24, 0x28, 0x4c, 0x8d, 0x4c, 0x24, 0x28, 0xb9, 0x63, 0x73,
+            0x6d, 0xe0, 0x44, 0x8d, 0x42, 0x03, 0xff, 0x15, 0, 0, 0, 0,
+        ];
+        assert_eq!(arguments(&throw, None), [Some(0xe06d_7363), Some(1)]);
+        // call [rip+0] (GetCurrentProcess); mov rcx, rax; mov edx, 0xc0000417; add rsp, 0x28;
+        // jmp [rip+0]: `_invoke_watson`'s jump to TerminateProcess.
+        let watson = [
+            0xff, 0x15, 0, 0, 0, 0, 0x48, 0x8b, 0xc8, 0xba, 0x17, 0x04, 0x00, 0xc0, 0x48, 0x83, 0xc4, 0x28,
+            0x48, 0xff, 0x25, 0, 0, 0, 0,
+        ];
+        assert_eq!(arguments(&watson, Some(u64::MAX)), [Some(u64::MAX), Some(0xc000_0417)]);
+        // The same without knowing what the call returned.
+        assert_eq!(arguments(&watson, None), [None, Some(0xc000_0417)]);
+        // or rcx, -1; xor edx, edx; call rax.
+        assert_eq!(
+            arguments(&[0x48, 0x83, 0xc9, 0xff, 0x33, 0xd2, 0xff, 0xd0], None),
+            [Some(u64::MAX), Some(0)]
+        );
+        // mov edx, 1; add edx, eax; call rax: a computation is no constant.
+        assert_eq!(arguments(&[0xba, 1, 0, 0, 0, 0x03, 0xd0, 0xff, 0xd0], None), [None, None]);
+        // mov edx, 1; cdq; call rax: an instruction with implicit operands forgets everything.
+        assert_eq!(arguments(&[0xba, 1, 0, 0, 0, 0x99, 0xff, 0xd0], None), [None, None]);
+        // mov edx, 1; call rax; call rax: a call leaves nothing.
+        assert_eq!(arguments(&[0xba, 1, 0, 0, 0, 0xff, 0xd0, 0xff, 0xd0], None), [None, None]);
+        // mov dl, 1; call rax: a partial write is not followed.
+        assert_eq!(arguments(&[0xb2, 1, 0xff, 0xd0], None), [None, None]);
     }
 
     #[test]

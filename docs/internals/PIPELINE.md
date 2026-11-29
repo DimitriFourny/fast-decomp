@@ -390,6 +390,17 @@ each project's name table.
 full. Its text is the text a whole run without return demand gives
 (tested for every function of the fixture): demand needs every caller.
 
+**Virtual slots and passed-on parameters in the demand pass.** Two more whole-program facts
+are computed with the demand, from the same records (`DemandRecord`): the passed-on parameters
+(`demand::passed_on_params` with `forwarded_params`, to a fixpoint: INTERFACE.md section 3; a
+function that gains a parameter is processed again, and so are its callers), and one answer per
+virtual slot (`vcalls::slot_families`: every slot of the class model with its implementations
+and, for the call sites whose receiver's class the first pass knows, the use of the result;
+`demand::compute` takes the families as nodes after the functions: INTERFACE.md section 5). The
+class flow runs after return demand, so the sites it alone types do not count. Neither needs
+state of its own in a resident session: both end in the per-function `Demand`
+(`extra_params`, `result`, `slot_void`).
+
 **Return demand** (`demand.rs`, INTERFACE.md section 5). In a run over every function
 (`select: None`, unless `RunOptions::no_demand`), each function records, per direct call and tail
 call, what it does with each of the callee's possible result registers, `rax` and `xmm0`
@@ -398,11 +409,18 @@ semantic), and the function addresses it uses as values. After the bottom-up pas
 every function and register is computed: a function whose callers are all known (not exported,
 not an entry point, not the target of a relocated pointer or of an address used as a value, at
 least one direct caller) and none of which uses the register (a forwarding caller counts as its
-own callers' use, to a fixpoint) is `Unused` for it (`ResultDemands`). Every function whose result
-was a `likely` value (not from a prototype) whose register is `Unused` is processed again, in
-parallel, with that demand: its result becomes `void` (`likely`, by demand), unless that would
-leave a computation out of the text, or the other register, read by a caller, becomes the result
-(INTERFACE.md section 5, its two rules). Its summary does not change (callers were lifted with it
+own callers' use, to a fixpoint) is `Unused` for it (`ResultDemands`). Which functions are
+processed again, in parallel, with their demand depends on the platform (INTERFACE.md section 5
+has the table and its measurements; `DemandRecord::sensitive`): for gcc and clang code (the compiler family, IMAGE.md) every function whose
+result was a `likely` value (not from a prototype) whose register is `Unused` (its result
+becomes `void`, `likely`, by demand, unless that would leave a computation out of the text, or
+the other register, read by a caller, becomes the result); for MSVC code the functions whose first
+text printed `void` over a weak candidate (`FuncResult::candidate`) that a caller reads (`Used`,
+`UsedProven`: the candidate is printed), those whose value rests on a constant beside a call's
+result and is `Unused`, and those whose other result register alone is read. A caller that
+passes a callee's result on into a result it prints whatever its own callers do (`return f(x) *
+5;`, `return f(x);` beside `return 0;`) reads it (`demand::compute`'s `prints`): a text never
+shows the value of a call whose callee prints `void`. Its summary does not change (callers were lifted with it
 already); its text replaces the first one (`Sink::replace`). The statistics keep the second run's
 counters and add up both runs' stage times; `demand_reruns` counts them.
 

@@ -71,11 +71,51 @@ The join keeps the ABI's defaults (premise P1) and refines them only by what the
 | Register | Rule |
 | --- | --- |
 | any | `Entry` at every exit → **preserved** (ARCHITECTURE.md lesson 5: gcc IPA-RA keeps values in `rcx`, `r9`, `xmm2`… across such a call) |
-| callee-saved | a `Value` or `Clobber` at some exit → **written** (not claimed to be the caller's value); `Unknown` only at unresolved jumps → preserved by P1 there, as for any unknown callee |
+| callee-saved | a `Value` or `Clobber` at some exit → **written** (a proven violation: the body leaves something else there on a path to a return; not claimed to be the caller's value); `Unknown` only at unresolved jumps → preserved by P1 there, as for any unknown callee; a *reload* from the register's own save slot that the stack stage could not promote (`ExitFrame::restored`, below) → preserved, by premises P1 and P8(b), not by proof |
 | a default result register (`rax rdx xmm0 xmm1`, the x87 data registers, `ymm0h ymm1h`) | a `Value` or `Unknown` at some exit → **written**; otherwise → **clobbered** (proven: never a result) |
 | any other volatile register | **clobbered**: the code after a call does not depend on a non-result volatile register (P1, unchanged from the default) |
 | status flags | clobbered (the lifter always clobbers them) |
 | not in `call_clobbers ∪ callee_saved` (`df`, `mxcsr`, segment bases) | preserved (P2, P3) |
+
+**Callee-saved registers: proof, premise, violation.** A caller may read a callee-saved register
+after a call as its own value in three cases only: the callee's exits prove it (`Entry`), the
+callee has no summary (P1), or the callee reloads it from its save slot at every exit where it
+is not proven. The last is a premise, with the status P1 has, and the function's header says so
+(`premises: ... P1/P8(b) a callee-saved register reloaded from its save slot holds its entry
+value`). The slot is one every store of which writes the register's entry value (STACK.md
+section 3, rule 5, without the conditions of promotion); the stack stage records the reload per
+exit (`ExitFrame::restored`: the snapshot's value is such a load, alone or merged with the entry
+value through block parameters), and `check_summary` accepts a register called preserved there.
+Anything else in the register at a return (a constant, a computation, a load from memory that is
+not its save slot, another register's entry value, a callee's output) is a visible overwrite and
+wins: the register is written.
+
+Until this rule a save slot kept in memory made its register *written*, and every caller without
+its own save of that register inherited it and printed an output the callee does not have
+(`v21 = sub_14074ddd0(20, v15, /*out r15*/ &v22)`). The slots stayed in memory for two reasons,
+both fixed in the stack stage (STACK.md section 3): a callee whose summary reads `rbp` (an
+unresolved jump's continuation may read every general register) made the caller's frame pointer,
+which MSVC sets with `mov rbp, rsp` right after the pushes, an escape at the address of the last
+register pushed; and a call whose stack pointer is not provable (after `alloca`) put every slot
+"below the call". Measured (`/*out reg*/` of a callee-saved register in whole exports, occurrences
+and functions; `main` 3f73f8f → this change):
+
+| Binary | before | after | what remains |
+| --- | --- | --- | --- |
+| GZDoom 4.7.1 | 7,048 (897) | 34 (17) | calls of the C runtime's assembly math routines (`_libm_sse2_*`, which jump into shared code that changes `rbx` and `rsi` under its own convention) and of their callers |
+| OpenRCT2 0.5.7 | 3,315 (632) | 17 (7) | the same routines |
+| OpenTTD 14.1 | 1,681 (551) | 14 (9) | the same routines |
+
+After the proof of calls that do not return (DISCOVERY.md, "noreturn"; `main` 82765db → the
+branch): OpenTTD 1,681 (551 functions) → 14 (9), GZDoom 7,048 (897) → 34 (17), OpenRCT2 3,315
+(632) → 2 (1). OpenRCT2's fifteen others went with the proof (not traced one by one: the
+shape is a block after a call that does not return running on into a `ret` without the
+epilogue). OpenTTD's fourteen, traced to two roots: the C runtime's
+`update_thread_multibyte_data_internal` (`0x140a8eb98`) and its callers, whose path through
+`call abort` reaches a bare `ret` (`abort` is not proven: DISCOVERY.md), and `sub_1409c5700`, a
+function with a jump table whose cases discovery made functions of their own (found by
+`UnwindHint`, "stack not proven balanced"). GZDoom's are the assembly math routines of the
+table above, unchanged.
 
 A function with no returning exit gets the ABI's defaults (a vacuous "preserves everything"
 would be a claim about paths the graph may lack: exception landing pads).
@@ -226,6 +266,7 @@ position, then stack):
 | width: an integer parameter used only through `trunc`/low `extract` is that wide; a vector one used as 32 or 64 bits is `float`/`double` | from the uses |
 | own prototype (global symbol named like a library function) | replaces the list (names, types) when consistent with the body; `likely` |
 | a register every direct caller sets for the function although the function only passes it on (`InterfaceContext::extra_params`, return demand's second pass; below) | likely |
+| Win64: a register whose entry value the function hands on, never touched, in a call of unknown code that prepares a stack argument (the fifth argument proves the four register positions; "Stack arguments prove the register positions", below) | likely |
 
 **The status of the list** (`params_evidence`, `params_extra`; the header's `[parameters ...]`,
 `decompile --json`'s `signature.params_list`):
@@ -269,7 +310,30 @@ three; the fixture's `odd(n, count, extra)` (`crates/fd-pipeline/tests/component
 bottom-up pass, an extra slot of a function becomes a `likely` parameter when every direct call or
 tail call of it (at least two) sets it or holds a constant in it, and one of them at least sets
 it, taken in the ABI's order from the first integer slot after the printed parameters (Win64:
-positions), without a gap. A constant counts as set only after a call that changes the register
+positions), without a gap. That is the rule for gcc and clang code. Where the program's compiler
+compiles every function for callers it cannot see, and every caller for callees it cannot see
+(MSVC without link-time code generation: the compiler family, `Session::keeps_unread_results`),
+a value in an argument register at a call is there for the call far more often, and the rule
+counts more (`callers_apart`; "Lost parameters and arguments on MSVC code" below has the
+measurements, and those of the same rule on gcc code, where it is wrong):
+
+- a value the code put in the register again after the last change of the register
+  (`set_after_change`, `CallArgs::extra_set_again`: `lea rcx, [rbp+0x17]; call ctor; lea rdx,
+  [rbp+0x17]; call f`, one value in the IR with two uses) sets the slot;
+- any other value the caller made (no leftover: not the register's entry value, nor what a call
+  left there; `CallArgs::extra_prepared`) is no evidence against the slot: a boolean written
+  into the low byte of what a call left (`mov dl, 1`), a value loaded before the previous call;
+- a call that moved the caller's own entry value of an argument register into the slot
+  (`CallArgs::extra_forwards`: through copies, `mov ebx, edx` … `mov edx, ebx`) sets it once that
+  register is a parameter of the caller;
+- one direct call is enough when it sets the slot.
+
+On every compiler, a caller that *moved* its own entry value into the slot of a callee that
+gained it takes its own register as a passed-on parameter in turn, and its callers print it
+(OpenTTD's `GetString(result, id)`, `0x1408e4060`: `id` saved in `ebx` across a call and handed
+to a callee whose slot was gained; its 166 callers printed one argument). The slots only grow,
+so the rule runs to a fixpoint together with the component rule above (`run.rs`, at most 8
+rounds of the pair; chains of forwarding functions are short). A constant counts as set only after a call that changes the register
 (`set_again`): the IR keeps one instruction per constant, placed at its first use, so a caller's
 own `xor ecx, ecx` before its first call cannot be told from a constant `rep stos` leaves in
 `rcx`; such a call is not evidence on its own. The function is processed again with
@@ -286,9 +350,23 @@ three calls print their `0` (`/* likely */`).
 its entry value, at consecutive 8-byte offsets of one frame area whose address is used as a value
 (the `va_list`): `k` fixed integer parameters, then `...`; the vector registers saved whole say
 nothing about named float parameters (they are not parameters unless used otherwise). Win64: the
-same into the caller's home area (`entry_sp + 8 + 8k`). The save stores are no use of the
-registers. Never 14 parameters (ARCHITECTURE.md lesson 6). An -O0 function that homes its registers
-without taking the area's address is not variadic.
+registers are stored into the caller's home area (`entry_sp + 8 + 8k`), up to the last one, and
+the address of a home slot of that run is used as a value: MSVC homes all four registers, the
+fixed ones too, and `va_start` takes the address of the slot after the last fixed parameter
+(`lea r8, [r11+0x10]` for one fixed parameter), mingw stores only the variadic ones. The lowest
+such address gives the number of fixed parameters; a home slot from there on that the function
+loads directly makes it no `va_list` (an unoptimised function homes its registers and may take a
+parameter's address). The save stores are no use of the registers: a home-area spill is not a
+read of a parameter. Never 14 parameters (ARCHITECTURE.md lesson 6). An -O0 function that homes
+its registers without taking the area's address is not variadic. Not recognised: a function with
+four or more fixed parameters, whose `va_list` is the address of an incoming stack slot (nothing
+tells it from the address of a named stack parameter): 5 of OpenRCT2's 22 variadic functions
+(`DiagnosticLogWithLocation`, `Guard::ArgumentInRange`, and two stubs that never read their
+arguments). Printed with `...`, of the PDB's variadic own functions: OpenTTD 0 → 4 of 6, GZDoom 1
+→ 33 of 41, OpenRCT2 0 → 17 of 22; call sites printing more arguments than the prototype has
+positions: OpenTTD 1,155 → 311, GZDoom 6,030 → 657, OpenRCT2 7,885 → 636 (the four "parameters"
+of a variadic function had spread to every caller that leaves `r8` and `r9` alone, and to its
+callers).
 
 **Arguments per call** (`Interface::calls`, `CallArgs`):
 
@@ -297,7 +375,70 @@ without taking the area's address is not variadic.
 | summary | the callee's parameter list, values from the snapshot (`None` when the callee does not read an unused parameter) and from the prepared stack arguments (`FrameInfo::stack_args`) | the summary's |
 | prototype | the fixed parameters (with names); variadic: the arguments the constant format describes, placed by class (System V integer / vector sequences, Win64 positions with a `double` in the integer register), else the prepared prefix | proven (identity) / likely (name only, or prefix) |
 | unknown (indirect, own cycle, no prototype) | open-decomp's prepared prefix: argument slots in order, a slot counts when prepared, the list ends at the last prepared one that holds no part of the call itself (below), unprepared slots inside it are passed-on parameters, and one holding what a call left there (its `undef.clobber`) passes nothing (`Arg::value` `None`, printed `__noarg`: premise P1); stack arguments only after a full register prefix; a passed-on parameter of the function (`extra_params`) still in its register counts as prepared. A computation a leftover merge leaves out of the list is the text's check to catch (EMIT.md section 9: the list is taken back to the argument registers; clang's `selectCheckOnClausesExpr`, a loop counter merged into `r9` before `sqlite3ErrorMsg`) | likely |
+| a virtual call whose static class is known (`InterfaceContext::virtual_args`, the second pass) | the receiver and every parameter some implementation of the slot has (Win64: one register per position, the integer one where implementations disagree), then the integer registers the call sets for its callee (`caller_sets`), in order and without a gap: an argument no implementation reads (`xor edx, edx; call [rax+0x38]` for `Close(0)`, whose `data` no `Close` uses, printed `vf7(this)` until this rule) | likely |
 | own cycle, the callee's summary known (`CalleeFacts::presented`) | the guessed list above stays the call's arguments (`CallArgs::args`); the text shows the callee's parameters (`CallArgs::shown`), below | likely, `open` |
+
+**Lost parameters and arguments on MSVC code** (measured; the rules are the four paragraphs
+that follow, the passed-on parameters above, and the virtual call's row of the table). Call
+sites of own functions against the PDB prototypes (`scripts/bench/msvc_measure.py`: printed
+argument count against the prototype's positions; exact / too few / too many), `main` 82765db →
+the first session's branch (the variadic rule) → this change:
+
+| | OpenTTD 14.1 | GZDoom 4.7.1 | OpenRCT2 0.5.7 |
+| --- | --- | --- | --- |
+| `main` | 148,565 / 2,733 / 1,155 | 60,683 / 1,458 / 6,030 | 113,195 / 2,384 / 7,885 |
+| before these rules | 149,117 / 3,028 / 311 | 66,050 / 1,452 / 657 | 120,157 / 2,676 / 636 |
+| now | 147,118 / 2,659 / 317 (98.0 %) | 66,196 / 1,089 / 645 (97.4 %) | 120,319 / 2,381 / 653 (97.5 %) |
+| parameter positions exact / more / fewer, now | 19,245 / 132 / 2,539 | 7,836 / 179 / 1,382 | 8,314 / 142 / 739 |
+
+(OpenTTD has 2,400 sites fewer in all: calls in code after a call that does not return, no
+longer printed.) The parts, on the three games in turn (too few, too many; each added to the
+ones before): the passed-on rule with moved entry values 2,922 / 314, 3,925 / 669, 2,851 / 645
+from 3,028 / 312, 3,937 / 665, 2,861 / 640 (with recognition on, before `main`'s repair of it);
+values set again 2,899 / 314, 3,897 / 669, 2,815 / 644; values the caller made as no evidence
+against 2,785 / 314, 3,576 / 649, 2,527 / 641; the stack-argument, tail-call and virtual-call
+rules and one call being enough 2,747 / 318, 3,537 / 653, 2,484 / 656.
+
+On gcc and clang code the wider passed-on rule is wrong, which is why it follows the compiler
+family: on `sqlite-gcc-O2` it took the exact parameter counts from 1,350 to 1,338 (too many 15
+→ 28) and the call sites of the stripped build from 31 to 69 with too many arguments; values
+set again alone 1,350 → 1,340; a moved entry value counting as set took `sqlite-gcc-O0` from
+2,550 to 2,544 (unoptimised code moves every parameter through the argument registers). With
+the family's rule the six ELF builds of section 7 are unchanged in parameter counts and results,
+and the stripped builds lose no argument (`scripts/callsites.py --compare`: `sqlite-gcc-O2`
+9,042 / 53 / 31 → 9,046 / 49 / 31, `lua-gcc-O2` 3,240 / 8 / 6 unchanged, 0 arguments lost by
+position).
+
+*Stack arguments prove the register positions* (Win64, `prefix`): the fifth argument of a call
+lies on the stack, so a call of unknown code that prepares a stack argument passes all four
+register positions, whatever the registers hold. The store must be one nothing else explains
+(`argument_only`): its slot is never loaded in the function and no escaping frame address can
+reach it, so the store would be dead if it were no argument. The list then takes the four
+positions and the stack arguments; a register that still holds the function's own entry value
+(never touched since the entry) is a parameter the function hands on, `likely`
+(`PresentScratch::positioned`), and its callers print it. GZDoom's `asmjit::CodeEmitter::emit`
+(`0x14059c520`: `sub rsp, 0x38; mov rax, [rcx]; lea rax, [rcx+0x50]; mov [rsp+0x28], rax; mov
+[rsp+0x20], rax; call [..+0x20]`) printed `sub_14059c520(void *a1)` with `((fn_t)v1)(a1)` and
+two stores to locals; it prints `sub_14059c520(void *a1, uint64_t a2, void *a3, void *a4)` and
+`VCALL(a1, 4)(a1, a2, a3, a4, v1, v1)`, and its callers their four arguments. Not on System V,
+where a stack argument does not imply the registers before it (a record by value).
+
+*A tail call passes the function's parameters* (`tail_calls_pass_parameters`): a jump to code
+nothing is known about (`jmp [rax+0x28]`) hands the callee the function's own arguments in
+place, and the prepared prefix, which sees only what the function set, ends before them. The
+guessed list of such a tail call is extended to the last register parameter of the function
+(proven or `likely`) that is still in its register; a position before it that holds what a call
+left passes nothing. OpenTTD's `GetTileTrackStatus` (`0x1406e5150`: `return
+_tile_type_procs[GetTileType(tile)]->get_tile_track_status_proc(tile, mode, sub_mode, side);`,
+eight instructions ending in `jmp r10`) printed its jump without arguments. Not for a call that
+returns: there a register the function has not touched since its entry is as often a leftover
+(the measurement of the passed-on parameters above).
+
+*The first argument of a call through an object's table* is the object: where the target is
+loaded from a table loaded from the first integer argument register (`mov r8, [rcx]; call
+[r8+8]`), position 0 is that register on Win64, whatever its vector register holds (`xmm0`
+zeroed for a 16-byte store: OpenRCT2's `Config::ReadGeneral` printed `VTCALL(v1, 1)(a1, 0,
+local_68)` for `reader->ReadSection("general")`).
 
 *Where a guessed list ends* (`holds_call_operand`, not for a variadic callee): not at a register
 that holds the vtable the call's target is loaded from (`call [rax+0x28]` with the table, itself
@@ -369,10 +510,36 @@ function's printed result; every register of a tail call), `None`.
 | own prototype | likely (name) |
 | the primary integer and vector result registers each hold their entry value or a clobbered value at some returning exit | **void, proven** |
 | `rax` holds a value at every returning exit, but on some path into an exit only what it held anyway (its entry value, a clobber, the result of a void callee, a void tail callee): one return block for paths that compute something there and paths that leave it | **void, likely**, unless every exit gives `xmm0` a float (computed, a constant, a load, a callee's float result): then `xmm0` |
-| exactly one of `rax` / `xmm0` holds a value at every returning exit (ARCHITECTURE.md lesson 4) | value, likely |
+| exactly one of `rax` / `xmm0` holds a value at every returning exit (ARCHITECTURE.md lesson 4) | value, likely; in `rax`, a *weak candidate* unless some exit holds a value **set for the caller** (below) |
 | both | `rax`, likely, with a note; `xmm0` when every exit computes it as a float and `rax` holds a leftover nothing else reads (TYPES.md section 1), or when leaving `xmm0` out would leave a computation out of the text and leaving `rax` out would not (section 5's second rule, per register: `clamp_sum<double>` returns its sum in `xmm0` beside a pointer the loop walks in `rax`) |
 | width: the widest of what the exits put there: an extension counts with its source width, a low-lane insertion with the lane's (in a general register too: `mov al, 1` is a `bool`, whose upper bits the ABI leaves undefined), a small constant as 32 (as 8 or 16 when some exit writes only the low part; a string literal's address in full), a `select` with its wider arm, a `calldef` with the callee's result width; the full register when the insertion's base holds a computation done for the result (section 5's second rule: `narrow_hides_computation`) | |
 | `forwarded`: at some exit the register holds another call's result | a candidate for return demand |
+
+**Set for the caller** (`set_for_the_caller`). `f(); return;` and `return f();` are the same
+machine code, and so are a scratch value left in `rax` and a returned one. What the code can
+show is that a value was *put* in the register for the return; some returning exit must hold:
+
+- the entry value of an integer argument register (`mov rax, rcx`: a constructor's `this`, the
+  hidden pointer of a class returned through memory, `return dst;`);
+- a value with no other use in the function (no semantic or `likely` use of it or of what it
+  extends): a load, a computation, a constant, a partial write (`mov al, 1`, `setcc al`);
+- a value that was live across a call or unknown effect that changes `rax` (defined before it
+  in the exit's block, or outside the block): it was moved back for the return
+  (`p = f(); g(); return p;`);
+- two different constants on different paths, or the constant 0 or 1 beside nothing else;
+- less surely (`FuncResult::unused_voids`): a constant on one path beside a call's result on
+  another (`if (!p) return 0; return f(p);`), or 0 or 1 beside values with other uses.
+
+Otherwise the value is a **weak candidate** (`ResultShape::weak`): every exit leaves a callee's
+result (a tail call included), a value the function also stores, tests or passes on, or a
+constant other than 0 and 1 with other uses (MSVC leaves a vtable's address in `rax` after
+storing it). The callers' summaries see the candidate as a `likely` value
+(`Summary::result`), so a caller that reads the register prints `v = f(...)`; the function's
+own text prints it or `void` by return demand (section 5). The callee chain needs no guess per
+link: a tail call or `call; ret` of a callee whose result is `void` is a leftover (the rule
+above), of any other callee a weak candidate, and the candidates of a chain are decided
+together by the demand of its head, which the forwarding edges carry down
+(`ResultUse::Forwarded` is recorded for what reaches a candidate too).
 
 ## 4. The call resolver (pipeline)
 
@@ -449,8 +616,104 @@ When the slice holds an operation computed from another operation of the
   jump table. Leaving it out of a `void` text hides no operand. The same definition is checked
   independently on the text (`fd_emit::check_likely`, EMIT.md section 7).
 
-`Unused` turns a `likely` value into `void` (likely, `by_demand`) under the second rule; a
-semantic use of the printed register makes the value proven.
+What demand does with a `likely` integer result depends on whether the program's compiler keeps
+a result nobody reads (`InterfaceContext::weak_unread_void`). That is a property of the
+compiler, not of the ABI, so the pipeline sets it from the image's compiler family
+(`Session::keeps_unread_results`, from `Image::toolchain`, IMAGE.md "Compiler family"): on for
+`Msvc`, off for `Gnu` (every ELF, and a PE built for mingw-w64: Godot, the corpus's PE builds),
+and for a PE that says nothing (`Unknown`) on, the rule of the tool's main target. "MSVC" and
+"gcc, clang" below name the family, whatever the ABI:
+
+| | callers all known, none reads it (`Unused`) | a caller reads it (`Used`, `UsedProven`) | callers not all known (`Unknown`) |
+| --- | --- | --- | --- |
+| gcc, clang (they drop the computation of a local function's unread result) | `void` (likely, by demand), under the second rule | value; proven when a caller computes with it | value (likely) |
+| MSVC, set for the caller | value (likely): MSVC without link-time code generation cannot change the interface, so `return 0;` stays in a function nobody asks | value; proven when a caller computes with it | value (likely) |
+| MSVC, a constant beside a call's result (`unused_voids`) | `void` (likely) | value | value (likely) |
+| MSVC, weak candidate | `void` (likely) | value, `likely` whatever the use (a leftover merged into the register on another path is used too) | `void` (likely) |
+
+So for MSVC code the first text of a weak candidate is `void`, and the second pass prints the value
+of those a caller reads; a run without demand prints them `void`. All of it under the second
+rule (a `void` that would delete computation is refused). Measured on the functions of three
+MSVC games whose PDB prototype is known (own functions both tools print; `main` 3f73f8f → this
+change; Ghidra 12.2 in parentheses):
+
+| | void or value right | a value printed for `void` | `void` printed for a value |
+| --- | --- | --- | --- |
+| OpenTTD 14.1 (21,915) | 16,771 (76.5 %) → 20,716 (94.5 %) (96 %) | 4,275 → 522 | 869 → 677 |
+| GZDoom 4.7.1 (9,396) | 7,739 (82.4 %) → 8,633 (91.9 %) (98 %) | 1,300 → 426 | 357 → 337 |
+| OpenRCT2 0.5.7 (9,195) | 6,399 (69.6 %) → 8,825 (96.0 %) (99 %) | 2,236 → 303 | 560 → 67 |
+
+**The mingw side, against truth.** Until this was keyed on the family, gcc and clang code on
+the Win64 ABI took MSVC's rule unmeasured. Measured on clang 22 code for mingw-w64 (zig; no
+mingw gcc exists on the build machine, and Godot has no truth): `sqlite-cv.exe` and `lua-cv.exe`
+are SQLite 3.54.1 and Lua 5.4 built `-O2 -g -gcodeview`, exported without their PDB and compared
+by address with its prototypes (every function, statics included); `sqlite-pe-O2.exe` and
+`lua-pe-O2.exe` are the corpus builds, whose PDB names only the public functions, against the
+source (`scripts/sig.py`, export with `--pdb`). `--compiler msvc` gives MSVC's rule, `--compiler
+gnu` the rule before the first change (the System V row), which is also the final rule for the
+family:
+
+| Build (functions compared) | MSVC's rule: value for `void` / `void` for value (right) | gcc and clang's rule, final (right) |
+| --- | --- | --- |
+| `sqlite-cv.exe` (2,016) | 75 / 137 (89.5 %) | 120 / 66 (90.8 %) |
+| `lua-cv.exe` (652) | 36 / 37 (88.8 %) | 41 / 17 (91.1 %) |
+| `sqlite-pe-O2.exe` (285 public) | 8 / 30 | 20 / 1 |
+| `lua-pe-O2.exe` (333 public) | 28 / 8 | 25 / 10 |
+
+MSVC's rule prints `void` for the weak candidates nobody is known to read, which on this code
+are mostly API functions that return a callee's result (30 of SQLite's 285 public functions):
+the rule belongs to MSVC's code, where a function nobody reads is `void` four times in five.
+
+The evidence behind the table, from the same three PDBs (functions by what their returning exits
+hold in `rax`, truth `void` / value): an argument register's entry value 2 / 31,173; a
+computation with no other use 0 / 5,647; a load with no other use 8 / 3,897; a tail call of a
+function printed with a `likely` value 5,208 / 1,191 (and of one whose PDB prototype returns a
+value: 3,687 / 1,700, so knowing the callee does not decide the jumper); a call's result left
+there 2,022 / 491; a load with other uses 1,868 / 596; a constant beside a call's result with
+every caller known and none reading it 86 / 0; an argument's entry value with every caller
+known and none reading it 35 / 1,192. On the six ELF builds of section 7 the result columns are
+unchanged (the System V row is the rule they were measured with).
+
+**One answer per virtual slot** (`vcalls::slot_families`, `demand::compute`). The
+implementations of a virtual slot have one return type, so what one shows holds for the
+others. A slot is the slot of the class that introduces it (the last class up the primary
+chain whose table at that offset has it) with every function the tables of that class and of
+its descendants hold there. Measured on the three games (own functions with a PDB prototype in
+some vtable, by what the first pass decided for them and what another implementation of the
+same slot shows; truth `void` / value, OpenTTD, GZDoom, OpenRCT2):
+
+| The function | another implementation is proven `void` | another prints its value, none is proven `void` | neither |
+| --- | --- | --- | --- |
+| a weak candidate | 412 / 0, 187 / 0, 339 / 0 | 32 / 92, 34 / 17, 0 / 10 | 114 / 201, 313 / 121, 375 / 20 |
+| prints its value (set for the caller) | 33 / 0, 10 / 0, 40 / 0 | 16 / 1,483, 0 / 1,055, 0 / 454 | 4 / 100, 10 / 370, 21 / 676 |
+
+So: (1) a slot one of whose implementations is proven `void` (it returns with what `rax` held
+anyway on some path) is `void` in all of them, without exception in 1,021 functions; the ones
+that printed a value are told so (`Demand::slot_void`: their demand is `Unused` unless a direct
+caller reads the register, and the rule for compilers that drop unread results decides, still
+never deleting computation). (2) Otherwise an implementation that prints its value whatever its
+callers do makes the weak candidates of the slot print theirs, when they belong to that slot
+alone: a function folded into the tables of several slots (identical code folding) says nothing
+about any one of them (GZDoom: 22 `void` against 4 for the folded ones). (3) A call site through
+the slot whose function stores or tests the result, or passes it as a proven argument
+(`ResultUse::Semantic`), does the same; a site that only returns the result, changed or not,
+is not followed (of the implementations such sites reach, 1 in 10 returns a value). Rule 1 applies to MSVC code only (`agree`); on gcc and clang code the
+functions it would change print their value by the family's rule and no truth was measured.
+Only the sites whose receiver's class the first pass knows are attached to a slot.
+
+With the slot rule and the family's rule, `main` 82765db → now (own functions both tools
+print; void or value right, a value printed for `void`, `void` printed for a value): OpenTTD
+16,771 of 21,915 (76.5 %), 4,275, 869 → 20,786 of 21,916 (94.8 %), 524, 606; GZDoom 7,739 of
+9,396 (82.4 %), 1,300, 357 → 8,656 of 9,397 (92.1 %), 419, 322; OpenRCT2 6,399 of 9,195
+(69.6 %), 2,236, 560 → 8,885 (96.6 %), 252, 58.
+
+What remains wrong on the games: `void` functions that leave a value with no other use in `rax`
+(a shift count folded into its instruction, a loop's last value: 55 / 40 / 88 functions in the
+simulation of the rule on GZDoom / OpenRCT2 / OpenTTD), constants (`return 0`-shaped code in
+`void` functions, 30 / 64 / 39), and value functions whose callers are not known and whose exits
+only pass a callee's result on (thread procedures, factory callbacks, virtual methods that
+forward: 187 / 11 / 338). Not done: one answer per virtual slot from its implementations and its
+call sites.
 
 Measured with the first pass alone (functions whose result is a likely value; demand changes the
 decision of those with direct callers none of which uses it):
@@ -822,6 +1085,24 @@ and its re-simplification). `value_addresses` looked at the edge arguments once 
 instead of once per block; fixed (output unchanged).
 
 ## 8. Limits
+
+- A tail call's stack argument slot that the jumping function neither writes nor reads has no
+  value in the IR: it prints `__unset(stack_30)` although the callee gets the jumper's own
+  incoming argument, and the jumper's parameter list does not show that argument
+  (`jumps_to_six` of `tests/fixtures/msvc_sigs.s`).
+- A callee's unread parameter position prints `__noarg` even where the caller sets the register
+  (`this` reloaded from its home slot before a jump to a method that does not read it): the
+  call's snapshot holds only what the callee reads.
+- Weak result candidates of functions reached only through pointers print `void` on MSVC code
+  (section 5). A virtual method takes its slot's answer only where another implementation
+  shows one; the call sites count only where the first pass knows the receiver's class (the
+  class flow runs after return demand).
+- A prototype of a recognised library function is not used to complete an "at least these"
+  list (LIBID.md): the passed-on rules above work from the callers alone.
+- "Does not return" is not proven for the C runtime's `abort` and `exit` family (DISCOVERY.md,
+  "noreturn": their bodies return for other arguments), so the code after a call of the
+  program's own fatal-error functions is still printed, and a function that returns from such
+  a path with its callee-saved registers unrestored still writes them.
 
 - Reads are noisy through unknown callees: an indirect call reads every argument register, so a
   function that passes its untouched entry registers to one (mutex hooks, `aSyscall` in SQLite)

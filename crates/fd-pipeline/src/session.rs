@@ -63,6 +63,9 @@ pub struct Options {
     pub project_force: bool,
     /// Library recognition: which signature files, or none (docs/internals/LIBID.md).
     pub libsig: crate::libsig::LibsigOptions,
+    /// The compiler family, instead of what the image says (`Image::toolchain`): for an image
+    /// whose marks are missing or wrong, and for measurements.
+    pub compiler: Option<fd_image::Compiler>,
 }
 
 /// Per-function processing options shared by `decompile_one` and `run`.
@@ -133,6 +136,7 @@ pub struct Session {
     image: Image,
     program: Program,
     abi: &'static AbiDesc,
+    toolchain: fd_image::Toolchain,
     library: Option<&'static Library>,
     options: Options,
     pool: rayon::ThreadPool,
@@ -242,6 +246,10 @@ impl Session {
             .thread_name(|i| format!("fd-worker-{i}"))
             .build()
             .map_err(|e| Error::ThreadPool(e.to_string()))?;
+        let toolchain = match options.compiler {
+            Some(compiler) => fd_image::Toolchain { compiler, evidence: "stated on the command line" },
+            None => image.toolchain(),
+        };
         let (abi, library): (&'static AbiDesc, _) = match image.abi() {
             Abi::Win64 => (&fd_x86::WIN64, Some(Library::for_abi(fd_libdata::Abi::Win64))),
             Abi::SysV => (&fd_x86::SYSV, Some(Library::for_abi(fd_libdata::Abi::SysV))),
@@ -300,6 +308,7 @@ impl Session {
             image,
             program,
             abi,
+            toolchain,
             library,
             options: options.clone(),
             pool,
@@ -577,6 +586,24 @@ impl Session {
     /// The calling convention of the image (System V for ELF, Windows x64 for PE).
     pub fn abi(&self) -> &'static AbiDesc {
         self.abi
+    }
+
+    /// The compiler family the image was built with and what says so (the image's marks, or
+    /// `Options::compiler`).
+    pub fn toolchain(&self) -> fd_image::Toolchain {
+        self.toolchain
+    }
+
+    /// Whether the program's compiler keeps, in a function, the result no caller reads:
+    /// Microsoft's compiler without link-time code generation compiles a function for callers
+    /// it cannot see; gcc and clang remove the unread result of a local function. Unknown on a
+    /// PE: as Microsoft's (INTERFACE.md section 5).
+    pub fn keeps_unread_results(&self) -> bool {
+        match self.toolchain.compiler {
+            fd_image::Compiler::Msvc => true,
+            fd_image::Compiler::Gnu => false,
+            fd_image::Compiler::Unknown => self.abi.args_share_positions,
+        }
     }
 
     /// The library knowledge of the image's ABI.

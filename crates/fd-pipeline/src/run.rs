@@ -520,6 +520,7 @@ impl Session {
                     self.program(),
                     output.uses,
                     output.guesses,
+                    output.vcall_uses,
                     output.addresses,
                     output.demand_sensitive,
                     kinds,
@@ -598,10 +599,49 @@ impl Session {
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
-            let (demands, complete) = demand::compute(self.program(), self.image(), &all);
+            let keeps_unread = self.keeps_unread_results();
+            // The functions that print an integer result whatever their callers do.
+            let prints = |f: usize| {
+                keeps_unread
+                    && summaries[f].get().is_some_and(|s| {
+                        let r = s.result;
+                        r.kind == fd_analysis::interface::ResultKind::Value
+                            && !r.weak
+                            && r.reg == self.abi().int_results.first().copied()
+                            && all[f].is_some_and(|rec| rec.sensitive != Some(demand::UNUSED_VOIDS))
+                    })
+            };
+            let (demands, complete, slot_void) = {
+                let families = crate::vcalls::slot_families(self, &all);
+                let proven_void = |f: usize| {
+                    summaries[f].get().is_some_and(|s| {
+                        let r = s.result;
+                        r.kind == fd_analysis::interface::ResultKind::Void
+                            && r.evidence == fd_analysis::interface::Evidence::Proven
+                    })
+                };
+                demand::compute(
+                    self.program(),
+                    self.image(),
+                    &all,
+                    &prints,
+                    &proven_void,
+                    keeps_unread,
+                    &families,
+                )
+            };
             let kinds = demand::kinds(n, &all);
-            let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
-            demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
+            // The two rules feed each other (a slot a function gains inside its component is
+            // one its callers outside may pass their own parameter into): to a fixpoint.
+            let mut extra_params = vec![0u16; n];
+            for _ in 0..8 {
+                let before = extra_params.clone();
+                demand::passed_on_params(self.abi(), &summaries, &all, keeps_unread, &mut extra_params);
+                demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
+                if extra_params == before {
+                    break;
+                }
+            }
             // The functions whose calls inside their own component print other arguments once
             // their callees' parameters are known.
             let presented_reruns =
@@ -632,13 +672,26 @@ impl Session {
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
-                // Only "nobody uses it" changes a decision: a caller's use proving a value
-                // was measured 83 % right on sqlite-clang-O2 (leftovers in `rax` merged
-                // across paths), not good enough for "proven".
+                // What changes a decision (INTERFACE.md section 5): a caller that reads the
+                // register a weak candidate leaves (the first text printed `void`), or callers
+                // that compute with the other result register and none with the printed one.
                 let result = all[f]
                     .and_then(|r| r.sensitive)
                     .map(|class| (class, demands[f]))
-                    .filter(|&(class, d)| if class == 0 { d.int } else { d.vec } == ResultDemand::Unused)
+                    .filter(|&(class, d)| match class {
+                        demand::WEAK_CANDIDATE => {
+                            matches!(d.int, ResultDemand::Used | ResultDemand::UsedProven)
+                        }
+                        // Another implementation of the function's virtual slot is proven
+                        // `void`: nobody reading it, so is this one.
+                        0 | demand::UNUSED_VOIDS if slot_void[f] => d.int == ResultDemand::Unused,
+                        demand::UNUSED_VOIDS => d.int == ResultDemand::Unused,
+                        // Where the compiler drops unread results, nobody reading it is `void`.
+                        0 if !keeps_unread => d.int == ResultDemand::Unused,
+                        _ if !keeps_unread => d.vec == ResultDemand::Unused,
+                        0 => d.int == ResultDemand::Unused && d.vec == ResultDemand::UsedProven,
+                        _ => d.vec == ResultDemand::Unused && d.int == ResultDemand::UsedProven,
+                    })
                     .map(|(_, d)| d);
                 // Kind demand where the function's own evidence decided nothing.
                 let summary = summaries[f].get().filter(|_| all[f].is_some())?;
@@ -650,7 +703,8 @@ impl Session {
                     || calls_gained[f]
                     || !virtual_args[f].is_empty();
                 let others = others || presented_reruns[f];
-                Some((Demand { result: result.unwrap_or_default(), kinds, extra_params }, others))
+                let slot_void = slot_void[f] && result.is_some_and(|d| d.int == ResultDemand::Unused);
+                Some((Demand { result: result.unwrap_or_default(), kinds, extra_params, slot_void }, others))
             };
             let known: Vec<(FuncId, Demand)> = (0..n)
                 .filter_map(|f| match demand_of(f) {

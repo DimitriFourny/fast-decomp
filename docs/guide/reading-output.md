@@ -27,7 +27,7 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
  * structure: 4 ifs, 0 switches, 1 loops, 0 gotos, 0 labels
  * premises: P4/P8(a) calls keep the frame; P8(b) saved-register slots are private
  * interface:
- *   signature: void block(i64 a0@rdi)  [parameters at least these (code the analysis does not follow may also read rcx, rsi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7); result likely, forwarded from a callee]
+ *   signature: void block(i64 a0@rdi)  [parameters at least these (code the analysis does not follow may also read rcx, rsi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7); result likely, forwarded from a callee, rax holds a value at every return that nothing sets for a caller and no known caller reads]
  *   summary: reads {rcx, rsi, rdi, r8, r9, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7}; writes {rax, rdx, xmm0, xmm1, ymm0h, ymm1h, fpr0, fpr1, fpr2, fpr3, fpr4, fpr5, fpr6, fpr7, fpsw, fptw}; preserves {}
  * body: C (types and helpers: fd_prelude.h)
  */
@@ -41,7 +41,7 @@ Every function starts with a comment. From the Lua 5.4 interpreter (`lua-gcc-O2`
 | `calls:`, `tail calls:` | every call site with its target; `(indirect)` when the target is computed, `(import)` for a library function |
 | `structure:` | how the control flow was printed: `if`s, `switch`es, loops, and the `goto`s and labels left |
 | `premises:` | the [premises](validity.md#the-premises) this function's text relies on beyond the always-assumed ones |
-| `signature:` | parameters and result with their registers (`a0@rdi`) and the evidence for each part: `proven`, `likely` and why. `parameters proven` means the list is complete: every parameter is read and the function reads no other argument register. `parameters at least these (an indirect call may also read rcx, r8, r9, ...)` means the function hands further argument registers on, untouched, to code whose parameters are not known: the list is what its own code proves, and more may be parameters |
+| `signature:` | parameters and result with their registers (`a0@rdi`) and the evidence for each part: `proven`, `likely` and why. `parameters proven` means the list is complete: every parameter is read and the function reads no other argument register. `parameters at least these (an indirect call may also read rcx, r8, r9, ...)` means the function hands further argument registers on, untouched, to code whose parameters are not known: the list is what its own code proves, and more may be parameters. `result likely, rax holds a value at every return that nothing sets for a caller and no known caller reads`: the text prints `void` although the register is not empty at the returns (a callee's result, a value the function uses for something else); a caller that read it would make it the result. `, ...` after the parameters: the function saves its argument registers for a `va_list` |
 | `summary:` | registers the function reads, writes, and provably preserves, as its callers see it |
 
 Other lines appear when they apply: `name:` (where the name comes from, and the C identifier when

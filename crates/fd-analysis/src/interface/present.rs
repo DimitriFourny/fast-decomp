@@ -11,7 +11,7 @@ use super::{
     EXTRA_TAIL_CALL, Evidence, FuncResult, Interface, InterfaceContext, InterfaceStats, Loc, Param,
     ParamShape, Proto, ResultDemand, ResultKind, ResultShape, ResultUse, Summary, ValueClass, VarRule,
 };
-use crate::stack::{Area, Base, FrameInfo};
+use crate::stack::{Area, Base, FrameInfo, MemoryReason, SlotKind};
 
 #[derive(Default)]
 pub(crate) struct PresentScratch {
@@ -40,6 +40,9 @@ pub(crate) struct PresentScratch {
     use_count: Vec<u32>,
     /// `InterfaceContext::extra_params` of the function being presented.
     own_extra: u16,
+    /// Argument registers whose entry value the function hands on, untouched, in a call whose
+    /// stack arguments prove the register positions (Win64): `likely` parameters.
+    positioned: RegSet,
 }
 
 /// Bits of a register parameter used through `trunc`/`extract` only.
@@ -50,7 +53,11 @@ struct Width {
 
 /// What [`present`] needs to know about the result decision.
 struct OwnResult {
+    /// The printed result register.
     regs: RegSet,
+    /// The weak candidate a `void` text leaves out: a call's result that reaches it is passed
+    /// on to this function's callers, should one of them read it.
+    candidate: Option<RegId>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -69,6 +76,7 @@ pub(crate) fn present(
 ) {
     untouched_since_entry(func, cfg, &mut s.untouched);
     s.own_extra = ctx.extra_params;
+    s.positioned = RegSet::EMPTY;
     s.dead.sp = Some(abi.sp);
     s.use_count.clear();
     s.use_count.resize(func.num_insts(), 0);
@@ -183,11 +191,20 @@ pub(crate) fn present(
     record_entry_bits(func, abi, marks, &mut s.entry_bits, false);
 
     direct_uses(func, marks, out, &s.semantic_slots, &mut s.direct);
-    call_results(func, abi, ctx, out, marks, &s.direct);
+    // What reaches a weak candidate at a return (no marking: a `void` text has no result that
+    // could prove a parameter).
+    s.returned.clear();
+    if let Some(reg) = own.candidate {
+        returned_values(func, cfg, &[reg], &mut s.returned, &mut s.walk);
+    }
+    call_results(func, abi, ctx, out, marks, &s.direct, own.candidate.map(|reg| (reg, &s.returned[..])));
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
+    tail_calls_pass_parameters(func, abi, out);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
-    summary.result = out.result.shape;
+    // The callers see a weak candidate as the value it may be: one that reads the register
+    // prints the call's result, and return demand then prints the value here.
+    summary.result = out.result.candidate.unwrap_or(out.result.shape);
     for call in &out.calls {
         match call.callee {
             CalleeKind::Summary => stats.calls_summary += 1,
@@ -196,6 +213,77 @@ pub(crate) fn present(
         }
         if call.evidence == Evidence::Proven && call.callee != CalleeKind::Unknown {
             stats.calls_proven += 1;
+        }
+    }
+}
+
+/// A tail call of a callee nothing is known about (`jmp [rax+0x28]`) passes the function's own
+/// register parameters that are still in their registers: the jump hands the callee the
+/// function's arguments in place, and the prepared prefix, which only sees what the function
+/// set, ends before them (`return procs[type(tile)]->status(tile, mode, sub_mode, side);`
+/// printed as a call without arguments). The guessed list is extended to the last such
+/// parameter (integer registers; Win64: positions); a position between that holds what a call
+/// left passes nothing.
+fn tail_calls_pass_parameters(func: &Function, abi: &AbiDesc, out: &mut Interface) {
+    let own = |reg: RegId| out.params.iter().any(|p| p.loc == Loc::Reg(reg));
+    for index in 0..out.calls.len() {
+        let call = out.calls[index];
+        if !call.tail || !call.guessed || call.presented || call.variadic_from.is_some() {
+            continue;
+        }
+        let still_own = |reg: RegId| {
+            own(reg)
+                && snapshot_value(func, call.call, reg)
+                    .is_some_and(|v| func.op(v) == Op::EntryReg && func.inst(v).reg() == reg)
+        };
+        // The register chosen for each position, and the last one that passes a parameter.
+        let position_reg = |pos: usize| {
+            let int = abi.int_args[pos];
+            match abi.vec_args.get(pos) {
+                Some(&vec) if abi.args_share_positions && !still_own(int) && still_own(vec) => vec,
+                _ => int,
+            }
+        };
+        let Some(top) = (0..abi.int_args.len()).rev().find(|&pos| still_own(position_reg(pos))) else {
+            continue;
+        };
+        // The leading register arguments the list has (System V: the integer ones).
+        let (start, len) = (call.args.0 as usize, call.args.1 as usize);
+        let listed = out
+            .args
+            .get(start..start + len)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(|a| match a.loc {
+                Loc::Reg(reg) => abi.args_share_positions || abi.int_args.contains(&reg),
+                Loc::Stack(_) => false,
+            })
+            .count();
+        if listed > top || start + listed > out.args.len() {
+            continue;
+        }
+        let added = top + 1 - listed;
+        let at = start + listed;
+        for pos in (listed..=top).rev() {
+            let reg = position_reg(pos);
+            let value = snapshot_value(func, call.call, reg).filter(|&v| !is_clobber_of(func, v, reg));
+            out.args.insert(
+                at,
+                Arg { loc: Loc::Reg(reg), value, store: None, store_removable: false, name: None, bits: 0 },
+            );
+        }
+        for other in out.calls.iter_mut() {
+            for range in [&mut other.args, &mut other.shown] {
+                if range.0 as usize >= at && !(other.call == call.call && range.0 as usize == start) {
+                    range.0 += added as u32;
+                }
+            }
+        }
+        let this = &mut out.calls[index];
+        let same = this.shown == this.args;
+        this.args.1 += added as u32;
+        if same {
+            this.shown = this.args;
         }
     }
 }
@@ -389,6 +477,43 @@ fn set_for_call(
         && func.op(value) != Op::Param
 }
 
+/// Whether `value` (no constant, no leftover), in `reg` at `call`, was put there after the last
+/// change of the register: every path from its definition to the call passes a call or effect
+/// that writes or clobbers `reg`, so the code set the register again with a value it already
+/// had (`lea rcx, [rbp+0x17]; call ctor; lea rdx, [rbp+0x17]; call f`: the address is one value
+/// in the IR, with two uses). Weaker than [`set_for_call`] (the register may have been set for
+/// the code between the change and the call): evidence over all the callers of a function
+/// only, and only in code whose compiler keeps no value of its own in an argument register
+/// across a call (`CallArgs::extra_set_again`).
+fn set_after_change(
+    func: &Function,
+    cfg: &Cfg,
+    call: Inst,
+    value: Inst,
+    reg: RegId,
+    untouched: RegSet,
+    walk: &mut Walk,
+) -> bool {
+    func.const_u64(value).is_none()
+        && func.op(value) != Op::Param
+        && !unprepared(func, cfg, value, reg, untouched, walk)
+        && set_again(func, cfg, value, call, reg, walk)
+}
+
+/// The argument register whose entry value `value` is, unchanged or through copies of its low
+/// bits (truncations and extensions).
+fn entry_copy(func: &Function, value: Inst) -> Option<RegId> {
+    let mut v = value;
+    for _ in 0..8 {
+        match func.op(v) {
+            Op::EntryReg => return Some(func.inst(v).reg()),
+            Op::ZExt | Op::SExt | Op::Trunc => v = *func.args(v).first()?,
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Whether the call sets `reg` (holding `value`) for its callee, as the evidence for an argument a
 /// presented callee's own code does not read: a constant that is no leftover (wherever it was set:
 /// the IR places a constant at its first use, not where the register got it), or a value made
@@ -528,10 +653,14 @@ fn call_args(
         _ => None,
     };
     let first = out.args.len() as u32;
-    let call_frame = if tail { None } else { call_frame_of(frame, &s.call_index, inst) };
+    let call_frame = if tail {
+        frame.tail_calls.iter().find(|c| c.inst == inst)
+    } else {
+        call_frame_of(frame, &s.call_index, inst)
+    };
     let rab = i64::from(abi.return_address_bytes);
     let stack_arg = |off: i64, name: Option<&'static str>, out: &mut Interface| {
-        push_stack_arg(abi, frame, call_frame, off, name, out);
+        push_stack_arg(abi, frame, call_frame, tail, off, name, out);
     };
     let reg_arg = |reg: RegId, name: Option<&'static str>, out: &mut Interface| {
         out.args.push(Arg {
@@ -547,8 +676,12 @@ fn call_args(
     let mut likely_slots = RegSet::EMPTY;
     let mut extra_passed = 0u16;
     let mut extra_constant = 0u16;
+    let mut extra_prepared = 0u16;
+    let mut extra_set_again = 0u16;
+    let mut extra_forwards = 0u32;
     let mut set_slots = 0u16;
     let mut open = false;
+    let mut guessed = false;
     let mut evidence;
     let mut variadic_from = None;
     let kind;
@@ -606,10 +739,23 @@ fn call_args(
                         && let Some(reg) = ParamShape::slot_reg(abi, k)
                         && let Some(v) = snapshot_value(func, inst, reg)
                     {
+                        if let Some(own) = entry_copy(func, v)
+                            && let Some(j) = abi.int_args.iter().position(|&r| r == own)
+                            && k < 8
+                            && j < 7
+                        {
+                            // Bit 3: still in its own register, never moved (weaker).
+                            let untouched_own = func.op(v) == Op::EntryReg && own == reg;
+                            extra_forwards |= ((j as u32 + 1) | (u32::from(untouched_own) << 3)) << (4 * k);
+                        }
                         if set_for_call(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
                             set |= 1 << k;
                         } else if func.const_u64(v).is_some() {
                             extra_constant |= 1 << k;
+                        } else if set_after_change(func, cfg, inst, v, reg, untouched, &mut s.walk) {
+                            extra_set_again |= 1 << k;
+                        } else if !unprepared(func, cfg, v, reg, untouched, &mut s.walk) {
+                            extra_prepared |= 1 << k;
                         }
                     }
                 }
@@ -738,10 +884,36 @@ fn call_args(
                     _ => {}
                 }
             }
+            // After the implementations' parameters, the integer registers this call sets for
+            // its callee, in order and without a gap: an argument no implementation reads (a
+            // default argument, `xor edx, edx; call [rax+0x38]` for `Close(0)`), which the
+            // prepared prefix would have shown.
+            let ints = abi.int_args.len().min(16);
+            let position = |k: usize| if k < ints { k } else { k - ints };
+            let top = (0..16usize)
+                .filter(|&k| shape.present & (1 << k) != 0)
+                .map(|k| if abi.args_share_positions { position(k) } else { k })
+                .filter(|&k| k < ints)
+                .max()
+                .map_or(0, |k| k + 1);
+            if !abi.args_share_positions && shape.present >> ints != 0 {
+                // (System V vector parameters follow the integer ones in the list: nothing
+                // can be added between them.)
+            } else {
+                for &reg in abi.int_args.iter().take(ints).skip(top) {
+                    let Some(v) = snapshot_value(func, inst, reg) else { break };
+                    if !caller_sets(func, cfg, inst, v, reg, untouched, &s.use_count, &mut s.walk) {
+                        break;
+                    }
+                    reg_arg(reg, None, out);
+                    likely_slots.insert(reg);
+                }
+            }
         }
         _ => {
             kind = CalleeKind::Unknown;
             evidence = Evidence::Likely;
+            guessed = true;
             if target.is_some() && !tail {
                 for (k, &reg) in abi.int_args.iter().enumerate().take(16) {
                     if snapshot_value(func, inst, reg).is_some_and(|v| {
@@ -793,9 +965,13 @@ fn call_args(
         result_use: [ResultUse::None; 2],
         extra_passed,
         extra_constant,
+        extra_prepared,
+        extra_set_again,
+        extra_forwards,
         open,
         set_slots,
         presented: presented.is_some(),
+        guessed,
     });
     (semantic, likely_slots)
 }
@@ -856,7 +1032,7 @@ fn presented_args(
     let call_frame = call_frame_of(frame, &s.call_index, inst);
     for k in 0..u32::from(shape.stack_slots) {
         let off = i64::from(abi.return_address_bytes) + i64::from(abi.shadow_space) + 8 * i64::from(k);
-        push_stack_arg(abi, frame, call_frame, off, None, out);
+        push_stack_arg(abi, frame, call_frame, false, off, None, out);
     }
 }
 
@@ -872,6 +1048,7 @@ fn push_stack_arg(
     abi: &AbiDesc,
     frame: &FrameInfo,
     call_frame: Option<&crate::stack::CallFrame>,
+    tail: bool,
     off: i64,
     name: Option<&'static str>,
     out: &mut Interface,
@@ -879,11 +1056,18 @@ fn push_stack_arg(
     let rab = i64::from(abi.return_address_bytes);
     let position = call_frame.and_then(|c| c.sp).map(|sp| sp + off - rab);
     let found = call_frame.and_then(|c| frame.call_args(c).iter().find(|a| Some(a.offset) == position));
+    // A tail call's argument slot the function did not write still holds its own incoming
+    // argument, which the callee gets unchanged.
+    let passed_on = || {
+        let position = position.filter(|_| tail && found.is_none())?;
+        frame.inputs.iter().find(|i| i.offset == position && i.size == 8).and_then(|i| i.load)
+    };
     out.args.push(Arg {
         loc: Loc::Stack(off),
-        value: found.map(|a| a.value),
+        value: found.map(|a| a.value).or_else(passed_on),
         store: found.map(|a| a.store),
-        store_removable: found.is_some_and(|a| store_removable(frame, a.offset)),
+        // After a tail call nothing of this function reads the slot again.
+        store_removable: found.is_some_and(|a| tail || store_removable(frame, a.offset)),
         name,
         bits: 0,
     });
@@ -1103,12 +1287,42 @@ fn prefix(
                     position_after(abi, r, reg) && prepared(r, walk) && holds_call_operand(func, abi, inst, r)
                 }))
     };
+    // The call's target is loaded from a table that is loaded from the first integer argument.
+    let receiver =
+        abi.int_args.first().and_then(|&reg| snapshot_value(func, inst, reg)).is_some_and(|object| {
+            let base = |v: Inst| {
+                (func.op(v) == Op::Load)
+                    .then(|| func.args(v)[0])
+                    .map(|addr| if func.op(addr) == Op::Add { func.args(addr)[0] } else { addr })
+            };
+            let head = func.args(inst).len() - regs.len();
+            func.args(inst)[..head].iter().any(|&target| base(target).and_then(base) == Some(object))
+        });
     let full = if abi.args_share_positions {
         let n = abi.int_args.len().min(abi.vec_args.len());
         let mut last = None;
         for pos in fixed.0..n {
             if ends(abi.int_args[pos], &mut s.walk) || ends(abi.vec_args[pos], &mut s.walk) {
                 last = Some(pos);
+            }
+        }
+        // Win64: a stack argument is the fifth or a later one, so a call that prepares one
+        // passes every register position, whatever the registers hold: the function's own
+        // entry values, never touched, are parameters it hands on (`emit(this, id, o0, o1)`
+        // calling `this->_emit(id, o0, o1, none, none)`). The store must be one nothing else
+        // explains: its slot is never loaded and no frame address reaches it.
+        let stack_proves = !variadic
+            && n > fixed.0
+            && call_frame_of(frame, &s.call_index, inst)
+                .and_then(|call| frame.call_args(call).first())
+                .is_some_and(|arg| argument_only(frame, arg.offset));
+        if stack_proves {
+            last = Some(n - 1);
+            for pos in fixed.0..n {
+                let int = abi.int_args[pos];
+                if entry_own(int) && untouched.contains(int) && !prepared(abi.vec_args[pos], &mut s.walk) {
+                    s.positioned.insert(int);
+                }
             }
         }
         if let Some(last) = last {
@@ -1118,7 +1332,9 @@ fn prefix(
                 // a passed-on parameter of the function.
                 let int_set = prepared(int, &mut s.walk)
                     && !snapshot_value(func, inst, int).is_some_and(|v| passed_on(v, int));
-                let use_vec = !int_set && prepared(vec, &mut s.walk);
+                // (Not for the object whose table the target is loaded from: `mov r8, [rcx];
+                // call [r8+8]` passes `rcx`, whatever `xmm0` was zeroed for.)
+                let use_vec = !int_set && prepared(vec, &mut s.walk) && !(pos == 0 && receiver);
                 push(if use_vec { vec } else { int }, out, &mut s.walk);
             }
         }
@@ -1220,6 +1436,23 @@ fn holds_call_operand(func: &Function, abi: &AbiDesc, call: Inst, reg: RegId) ->
         }
     }
     false
+}
+
+/// Whether the store to the frame position at entry offset `offset` can only be a stack
+/// argument: its slot is never loaded in the function and stays private (no frame address that
+/// escapes can reach it), so the store would be dead otherwise.
+fn argument_only(frame: &FrameInfo, offset: i64) -> bool {
+    frame
+        .slots
+        .iter()
+        .find(|slot| {
+            slot.base == Base::Entry && slot.offset <= offset && offset < slot.offset + i64::from(slot.size)
+        })
+        .is_some_and(|slot| {
+            slot.loads == 0
+                && slot.area == Area::Local
+                && !matches!(slot.kind, SlotKind::Memory(MemoryReason::Escaped | MemoryReason::Aligned))
+        })
 }
 
 /// Whether the prepared store of a stack argument at entry offset `offset` may be left out of the
@@ -1464,6 +1697,8 @@ fn decide_result(
     let int = abi.int_results.first().copied();
     let vec = abi.vec_results.first().copied();
     let mut shape = ResultShape::default();
+    // The integer result is a constant on some paths and a call's result on others.
+    let mut beside_call = false;
     let mut from_prototype = false;
     if let Some((proto, evidence)) = ctx.own {
         from_prototype = true;
@@ -1521,6 +1756,11 @@ fn decide_result(
                 shape.evidence = Evidence::Likely;
                 shape.forwarded = exits.forwarded.contains(reg);
                 shape.bits = result_bits(func, cfg, ctx, reg, walk);
+                if Some(reg) == int {
+                    let set = set_for_the_caller(func, cfg, abi, reg, marks, walk);
+                    shape.weak = set == SetForCaller::No;
+                    beside_call = set == SetForCaller::BesideCall;
+                }
             }
             None if void(int) && void(vec) => {
                 shape.kind = ResultKind::Void;
@@ -1542,6 +1782,7 @@ fn decide_result(
         }
     }
     let mut by_demand = false;
+    let mut candidate = None;
     if shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely && !from_prototype {
         let demand = ctx.result_demand;
         let (mine, other_reg, other) = if shape.reg.is_some() && shape.reg == vec {
@@ -1549,44 +1790,65 @@ fn decide_result(
         } else {
             (demand.int, vec, demand.vec)
         };
+        // A caller computes with the other result register (stores it, tests it, passes it as
+        // a proven argument), which every exit sets to a value computed for the result, and
+        // none reads the printed one: the other one is the result (`rax` and `xmm0` both
+        // written, the callers read `xmm0`). A use only as a `likely` argument, or of a
+        // register that holds no computation of its own, is no evidence (a leftover passed on).
+        let other_value = other_reg.is_some_and(|r| exits.value_everywhere.contains(r));
+        let other_read = mine == ResultDemand::Unused
+            && other == ResultDemand::UsedProven
+            && other_value
+            && computed_for(func, cfg, other_reg, marks, walk, dead);
         match mine {
-            // Every caller is known and none can read the register: what is left there is not a
-            // result anyone reads (a leftover, or another call's unused result).
-            ResultDemand::Unused => {
-                let other_value = other_reg.is_some_and(|r| exits.value_everywhere.contains(r));
-                match other {
-                    // A caller computes with the other result register (stores it, tests it,
-                    // passes it as a proven argument), which every exit sets to a value computed
-                    // for the result: that one is the result (`rax` and `xmm0` both written, the
-                    // callers read `xmm0`). A use only as a `likely` argument, or of a register
-                    // that holds no computation of its own, is no evidence (a leftover passed on).
-                    ResultDemand::UsedProven
-                        if other_value && computed_for(func, cfg, other_reg, marks, walk, dead) =>
-                    {
-                        let reg = other_reg.unwrap_or(RegId(0));
-                        shape.reg = Some(reg);
-                        shape.forwarded = exits.forwarded.contains(reg);
-                        shape.bits = result_bits(func, cfg, ctx, reg, walk);
-                        by_demand = true;
-                    }
-                    // No caller reads the printed register; the other one is read only as a
-                    // `likely` argument (a guess: a leftover passed on), or is left by some exit.
-                    // A `likely` void still never deletes computation (that check covers both
-                    // registers).
-                    _ if !void_deletes(walk, dead) => {
-                        shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
-                        by_demand = true;
-                    }
-                    _ => {}
-                }
+            _ if other_read => {
+                let reg = other_reg.unwrap_or(RegId(0));
+                shape.reg = Some(reg);
+                shape.forwarded = exits.forwarded.contains(reg);
+                shape.bits = result_bits(func, cfg, ctx, reg, walk);
+                shape.weak = false;
+                by_demand = true;
             }
             // A caller uses the register after the call (not merely passing it on): the compiled
             // callers expect a value there.
-            ResultDemand::UsedProven => {
+            ResultDemand::UsedProven if !shape.weak => {
                 shape.evidence = Evidence::Proven;
                 by_demand = true;
             }
-            ResultDemand::Unknown | ResultDemand::Used => {}
+            // A caller reads what a weak candidate leaves: the candidate is printed. It stays
+            // `likely` (measured on sqlite-clang-O2, 23 `void` functions have a caller that
+            // computes with a leftover merged into the register on another path).
+            ResultDemand::Used | ResultDemand::UsedProven if shape.weak => by_demand = true,
+            // A weak candidate nobody is known to read: a callee's result or a value the
+            // function uses for something else, left in the register. Compiled code sets a
+            // result for its caller on some path; `void` (`likely`), which still never deletes
+            // computation.
+            // Likewise a constant beside a call's result when every caller is known and none
+            // reads the register (measured: all 86 such functions of three games are `void`).
+            ResultDemand::Unused if beside_call && !void_deletes(walk, dead) => {
+                by_demand = true;
+                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, ..shape };
+            }
+            ResultDemand::Unused | ResultDemand::Unknown
+                if shape.weak
+                    && (mine == ResultDemand::Unused || ctx.weak_unread_void)
+                    && !void_deletes(walk, dead) =>
+            {
+                by_demand = mine == ResultDemand::Unused;
+                candidate = Some(shape);
+                shape =
+                    ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
+            }
+            // Where compilers drop the result nobody reads (`weak_unread_void` off): every caller
+            // is known and none can read the register, so what is left there is no result.
+            ResultDemand::Unused if !ctx.weak_unread_void && !void_deletes(walk, dead) => {
+                by_demand = true;
+                shape =
+                    ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
+            }
+            // A value set for the caller stays the result when no caller reads it (`return 0;`,
+            // a constructor's `this`): the callers' not looking is no evidence against it.
+            _ => {}
         }
     }
     // A likely narrow width (`uint8_t`: `mov al, 1` into a register) never hides what the rest
@@ -1616,13 +1878,159 @@ fn decide_result(
             out.notes.push("both result registers hold a value computed for the result: both are printed");
         }
     }
-    out.result = FuncResult { shape, from_prototype, by_demand, also };
+    let unused_voids = beside_call && shape.kind == ResultKind::Value && shape.evidence == Evidence::Likely;
+    out.result = FuncResult { shape, from_prototype, by_demand, also, candidate, unused_voids };
     let mut regs = RegSet::EMPTY;
     if let (ResultKind::Value, Some(reg)) = (shape.kind, shape.reg) {
         regs.insert(reg);
     }
     // (`also` is printed, not marked: what it returns proves no parameter.)
-    OwnResult { regs }
+    OwnResult { regs, candidate: candidate.and_then(|c| c.reg) }
+}
+
+/// [`set_for_the_caller`]'s answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetForCaller {
+    Yes,
+    /// Only by a constant on one path beside a call's result on another: a value, unless every
+    /// caller is known and none reads the register.
+    BesideCall,
+    No,
+}
+
+/// Whether some returning exit holds in `reg` (the first integer result register, which holds a
+/// value at every returning exit) a value put there for the caller, as far as the code shows:
+///
+/// - the entry value of an integer argument register (`mov rax, rcx`: a constructor's `this`,
+///   the hidden pointer of a result returned through memory, `return dst;`);
+/// - a value nothing else in the function uses (no semantic or `likely` use of it, nor of what
+///   it extends): a load, a computation, a constant, a partial write (`mov al, 1`, `setcc al`)
+///   made for the register alone;
+/// - a value that was in a register or a slot across a call that changes `reg`, and so was
+///   moved back into it for the return (`p = f(); g(); return p;`);
+/// - two different constants on different paths, or the constant 0 or 1 beside nothing else
+///   (`return false;`);
+/// - less surely (`BesideCall`): a constant on one path beside a call's result on another
+///   (`if (!p) return 0; return f(p);`), or 0 or 1 beside values with other uses.
+///
+/// What says nothing: a call's result still in the register (`f(); return;` and `return f();`
+/// are the same code), a tail call, a value the function also stores, tests or passes on (a
+/// scratch value left behind), another constant with other uses (MSVC leaves a vtable's address
+/// in `rax` after storing it). Through block parameters (at most 64 values; beyond that the
+/// register counts as set, the rule before this one).
+fn set_for_the_caller(
+    func: &Function,
+    cfg: &Cfg,
+    abi: &AbiDesc,
+    reg: RegId,
+    marks: &Relevance,
+    walk: &mut Walk,
+) -> SetForCaller {
+    use SetForCaller::{No, Yes};
+    walk.visited.clear();
+    let (mut calls, mut small) = (false, false);
+    let mut consts: [Option<u64>; 2] = [None, None];
+    let used = |v: Inst| marks.marked(v, SEMANTIC) || marks.marked(v, LIKELY);
+    // `walk.at`: the block at whose end the value of `walk.stack` is still in the register.
+    walk.at.clear();
+    for &block in cfg.rpo() {
+        let Some(term) = func.terminator(block) else { continue };
+        match func.op(term) {
+            Op::Return => {
+                if let Some(v) = snapshot_value(func, term, reg) {
+                    walk.stack.push(v);
+                    walk.at.push(block);
+                }
+            }
+            Op::TailCall => calls = true,
+            _ => {}
+        }
+    }
+    let mut others = false;
+    while let (Some(top), Some(at)) = (walk.stack.pop(), walk.at.pop()) {
+        if walk.visited.contains(&top) {
+            continue;
+        }
+        if walk.visited.len() >= 64 {
+            return Yes;
+        }
+        walk.visited.push(top);
+        // Through the extensions a narrower write of the register makes.
+        let mut v = top;
+        let mut unused = !used(v);
+        while matches!(func.op(v), Op::ZExt | Op::SExt | Op::Trunc) {
+            v = func.args(v)[0];
+            unused &= !used(v);
+        }
+        let data = func.inst(v);
+        // A call that changes the register lies between the value and the exit: the value was
+        // moved back into the register after it (`mov rax, rbx` before the return). A constant
+        // has no place of its own in the IR.
+        if !matches!(data.op, Op::Const | Op::ConstWide) && crosses_call(func, at, v, reg) {
+            return Yes;
+        }
+        match data.op {
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return Yes };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return Yes };
+                for (&pred, &edge) in cfg.preds(block).iter().zip(cfg.pred_edges(block)) {
+                    if !cfg.is_reachable(pred) {
+                        continue;
+                    }
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => {
+                            walk.stack.push(arg);
+                            walk.at.push(pred);
+                        }
+                        None => return Yes,
+                    }
+                }
+            }
+            Op::EntryReg if data.reg() != reg && abi.int_args.contains(&data.reg()) => return Yes,
+            Op::EntryReg | Op::Undef => {}
+            Op::CallDef => calls = true,
+            Op::Const => {
+                if unused {
+                    return Yes;
+                }
+                let c = func.const_u64(v).unwrap_or(u64::MAX);
+                small |= c <= 1;
+                match consts {
+                    [None, _] => consts[0] = Some(c),
+                    [Some(first), None] if first != c => consts[1] = Some(c),
+                    _ => {}
+                }
+            }
+            _ if unused => return Yes,
+            _ => others = true,
+        }
+    }
+    match consts {
+        [Some(_), Some(_)] => Yes,
+        [Some(_), None] if calls => SetForCaller::BesideCall,
+        [Some(_), None] if small && !others => Yes,
+        [Some(_), None] if small => SetForCaller::BesideCall,
+        _ => No,
+    }
+}
+
+/// Whether `value`, still in `reg` at the end of `block`, was there before a call or unknown
+/// effect of `block` that changes `reg`: defined outside the block, or before that
+/// instruction in it.
+fn crosses_call(func: &Function, block: fd_ir::Block, value: Inst, reg: RegId) -> bool {
+    let inside = func.inst_block(value) == Some(block) && func.op(value) != Op::Param;
+    let mut defined = !inside;
+    for inst in func.block_insts(block) {
+        if inst == value {
+            defined = true;
+        } else if defined && matches!(func.op(inst), Op::Call | Op::Unknown) {
+            let site = func.site(func.inst(inst).site());
+            if site.writes.contains(reg) || site.clobbers.contains(reg) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether, on some path into a returning exit, `reg` holds only what it held anyway: its entry
@@ -1954,6 +2362,8 @@ fn call_results(
     out: &mut Interface,
     marks: &Relevance,
     direct: &[u8],
+    // The weak candidate's register and what reaches it at a return (`returned_values`).
+    candidate: Option<(RegId, &[u8])>,
 ) {
     for call in &mut out.calls {
         let callee = ctx
@@ -1986,6 +2396,10 @@ fn call_results(
             let reg = func.inst(inst).reg();
             let semantic = marks.marked(inst, SEMANTIC) || marks.marked(inst, LIKELY);
             let used = semantic || marks.marked(inst, RESULT);
+            // Left in a weak candidate's register at a return: this function's callers decide.
+            let to_candidate = candidate.is_some_and(|(c, returned)| {
+                c == reg && returned.get(inst.index()).is_some_and(|&m| m & RETURNED != 0)
+            });
             if semantic {
                 call.semantic.insert(reg);
                 // Proven only when an instruction with an effect uses it directly (or through
@@ -2011,7 +2425,7 @@ fn call_results(
                     ResultUse::Semantic
                 } else if semantic {
                     ResultUse::Likely
-                } else if marks.marked(inst, RESULT) {
+                } else if marks.marked(inst, RESULT) || to_candidate {
                     // Returned unchanged as this function's printed result: its callers decide.
                     ResultUse::Forwarded
                 } else {
@@ -2113,6 +2527,10 @@ fn params(
             used |= 1 << k;
         } else if marks.marked(inst, LIKELY) {
             // Passed (moved, or computed into) a `likely` argument of another call.
+            used |= 1 << k;
+            likely |= 1 << k;
+        } else if s.positioned.contains(data.reg()) {
+            // Handed on in a call whose stack arguments prove the register positions.
             used |= 1 << k;
             likely |= 1 << k;
         } else if forwarded.contains(data.reg()) || likely_from_callees.contains(data.reg()) {
@@ -2486,18 +2904,41 @@ fn variadic_start(func: &Function, abi: &AbiDesc) -> Option<(usize, i64)> {
     }
     // The area's address is used as a value (not only as the address of a load or store).
     let first_saved = base + 8 * start as i64;
+    // Win64 (MSVC): the prologue homes all four registers, the fixed ones too, and `va_start`
+    // takes the address of the home slot after the last fixed parameter (`lea r8, [r11+0x10]`
+    // for one fixed parameter). The lowest such address inside the saved run says where the
+    // variadic arguments begin; a home slot from there on that the function loads directly is
+    // a named parameter (an unoptimised function homes its registers and may take the address
+    // of one), so then it is no `va_list`.
+    let mut va_first: Option<i64> = None;
     for block in func.blocks() {
         for inst in func.block_insts(block) {
             let op = func.op(inst);
             for (i, &arg) in func.args(inst).iter().enumerate() {
                 let as_address = matches!(op, Op::Load) || (op == Op::Store && i == 0);
-                if !as_address && frame_offset(arg).is_some_and(|off| off == first_saved || off == base) {
-                    return Some((start, base));
+                if as_address {
+                    continue;
+                }
+                let Some(off) = frame_offset(arg) else { continue };
+                if !abi.args_share_positions {
+                    if off == first_saved || off == base {
+                        return Some((start, base));
+                    }
+                } else if off >= first_saved && off < base + 8 * ints as i64 && (off - base) % 8 == 0 {
+                    va_first = Some(va_first.map_or(off, |low| low.min(off)));
                 }
             }
         }
     }
-    None
+    let va_first = va_first?;
+    let loaded = func.blocks().any(|block| {
+        func.block_insts(block).any(|inst| {
+            func.op(inst) == Op::Load
+                && frame_offset(func.args(inst)[0])
+                    .is_some_and(|off| off >= va_first && off < base + 8 * ints as i64)
+        })
+    });
+    (!loaded).then_some((((va_first - base) / 8) as usize, base))
 }
 
 /// Whether `inst` stores an argument register's entry value into the register save area that

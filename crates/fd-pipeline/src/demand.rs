@@ -17,18 +17,23 @@ pub(crate) struct DemandRecord {
     /// registers.
     pub(crate) uses: Box<[(FuncId, [Use; 2])]>,
     /// Per direct call or tail call of a callee whose parameter list is "at least these": the
-    /// callee, the argument slots beyond its list the call sets for it, and those it holds a
-    /// constant in that may be older than the call (passed-on parameters).
-    pub(crate) extra: Box<[(FuncId, [u16; 2])]>,
+    /// callee, the argument slots beyond its list the call sets for it, those it holds a
+    /// constant in that may be older than the call, those that hold another value of the
+    /// function's making, those set again with a value it already had, and those that hold its
+    /// own entry values (`CallArgs::extra_forwards`, in two halves): passed-on parameters.
+    pub(crate) extra: Box<[(FuncId, [u16; 6])]>,
     /// Per direct call of a member of the function's own call-graph component (lifted without
     /// its summary): the callee and what `FuncOutput::guesses` says of the call (the guessed
     /// list's register slots, the slots holding the function's own entry value, those the call
     /// sets, the stack arguments, whether the text presented the callee's parameters).
     pub(crate) guesses: Box<[CallGuess]>,
+    /// Per virtual call site with a known class (by address): the use of the result registers.
+    pub(crate) vcall_uses: Box<[(u64, [Use; 2])]>,
     /// Functions whose address the function uses as a value.
     pub(crate) taken: Box<[FuncId]>,
     /// The function's result is a `likely` value (not a prototype's) in the integer (0) or
-    /// vector (1) result register: return demand can change it.
+    /// vector (1) result register, or `void` with a weak candidate in the integer register
+    /// ([`WEAK_CANDIDATE`]): return demand can change it.
     pub(crate) sensitive: Option<u8>,
     /// Per direct call of a callee with a summary that shows something: what the function passes
     /// and how it uses the result (kind demand, TYPES.md section 3a).
@@ -43,18 +48,26 @@ pub(crate) type CallGuess = (FuncId, u16, u16, u16, u8, bool);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CallKind(FuncId, u16, u16, u8);
 
+/// `DemandRecord::sensitive`: the text prints `void` and leaves out a weak candidate
+/// (`FuncResult::candidate`), which a caller's use of the register makes the result.
+pub(crate) const WEAK_CANDIDATE: u8 = 2;
+/// `DemandRecord::sensitive`: the printed value is `void` when no caller reads the register
+/// (`FuncResult::unused_voids`).
+pub(crate) const UNUSED_VOIDS: u8 = 3;
+
 impl DemandRecord {
     pub(crate) fn new(
         program: &Program,
-        calls: &[(Va, [Use; 2], [u16; 2])],
+        calls: &[(Va, [Use; 2], [u16; 6])],
         guesses: &[crate::worker::Guess],
+        vcall_uses: &[(u64, [Use; 2])],
         addresses: &[u64],
         sensitive: Option<u8>,
         kinds: &[CallKinds],
     ) -> Self {
         let extra = calls
             .iter()
-            .filter(|c| c.2 != [0, 0])
+            .filter(|c| c.2 != [0; 6])
             .filter_map(|&(t, _, e)| program.function_at(t).map(|f| (f, e)))
             .collect();
         let uses = calls.iter().filter_map(|&(t, u, _)| program.function_at(t).map(|f| (f, u))).collect();
@@ -77,7 +90,7 @@ impl DemandRecord {
                 program.function_at(k.target).map(|f| CallKind(f, k.ptr_args, k.other_args, result))
             })
             .collect();
-        DemandRecord { uses, extra, guesses, taken, sensitive, kinds }
+        DemandRecord { uses, extra, guesses, vcall_uses: vcall_uses.into(), taken, sensitive, kinds }
     }
 }
 
@@ -173,6 +186,16 @@ fn callers(
     (complete, level, forwards)
 }
 
+/// One virtual slot and everything that can be called through it: the implementations (the
+/// slot in the table of the class that introduces it and of every class derived from it), and
+/// per call site through the slot whose receiver's class is known the calling function and what
+/// it does with the result registers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlotFamily {
+    pub(crate) members: Vec<FuncId>,
+    pub(crate) uses: Vec<(FuncId, [Use; 2])>,
+}
+
 /// The demand of every function (by id) from the records of all of them (`None`: the function
 /// was not processed), and per function whether its callers are all known. Callers are complete
 /// only for a function that is not exported, not an entry point, not the target of a relocated
@@ -180,17 +203,93 @@ fn callers(
 /// caller. A result register is `Unused` only when no caller can read it: any use as an
 /// argument (proven or `likely`, or a snapshot entry a callee may read), a store, a comparison
 /// counts, and a caller that returns it unchanged counts as its own callers' use.
+///
+/// `prints` (where the compiler keeps unread results, INTERFACE.md section 5): the function
+/// prints its integer result whatever its callers do. A callee's result that reaches such a
+/// function's result is shown by its text (`return f(x) * 5;`, `return f(x);`), so it counts as
+/// read: the callee, were it a weak candidate, prints its value.
+///
+/// `slots` (one answer per virtual slot: the implementations of a slot have one return type).
+/// Measured on three MSVC games against their PDBs (INTERFACE.md section 5):
+///
+/// - a slot one of whose implementations is proven `void` (`proven_void`: it returns with
+///   what `rax` held anyway on some path) is `void` in all of them. With `agree`, the others
+///   are told so (the third result) and their demand is `Unused` unless a direct caller reads
+///   the register;
+/// - otherwise an implementation that prints its value whatever its callers do (`prints`), or a
+///   call site through the slot that stores, tests or passes on the result, is a `likely` use for the
+///   implementations that belong to this slot alone (a function folded into several slots says
+///   nothing about any one).
+///
+/// A site that only returns the call's result is not followed: its caller's demand says nothing
+/// about the slot (measured: 1 of 10 such implementations returns a value).
+#[allow(clippy::type_complexity)]
 pub(crate) fn compute(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
-) -> (Vec<ResultDemands>, Vec<bool>) {
+    prints: &dyn Fn(usize) -> bool,
+    proven_void: &dyn Fn(usize) -> bool,
+    agree: bool,
+    slots: &[SlotFamily],
+) -> (Vec<ResultDemands>, Vec<bool>, Vec<bool>) {
     let n = program.num_functions();
     // Both fixpoints below are of monotone systems: the order of the edges changes only how many
     // passes they take, not the result.
-    let (complete, mut levels, edges) = callers(program, image, records);
+    let (complete, mut levels, mut edges) = callers(program, image, records);
+    let node = |family: usize| FuncId::from_u32((n + family) as u32);
+    for level in levels.iter_mut() {
+        level.resize(n + slots.len(), Use::None);
+    }
+    let mut families_of = vec![0u8; n];
+    for slot in slots {
+        for member in &slot.members {
+            if let Some(count) = families_of.get_mut(member.index()) {
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    let mut slot_void = vec![false; n];
+    for (family, slot) in slots.iter().enumerate() {
+        if slot.members.iter().any(|m| proven_void(m.index())) {
+            for member in &slot.members {
+                if let Some(void) = slot_void.get_mut(member.index()) {
+                    *void = agree;
+                }
+            }
+            continue;
+        }
+        for &(_, uses) in &slot.uses {
+            for (class, &use_) in uses.iter().enumerate() {
+                if use_ == Use::Semantic {
+                    levels[class][n + family] = Use::Likely;
+                }
+            }
+        }
+        if slot.members.iter().any(|m| prints(m.index())) {
+            levels[0][n + family] = Use::Likely;
+        }
+        // What reaches a slot reaches the implementations that are its alone.
+        for &member in &slot.members {
+            if families_of.get(member.index()) == Some(&1) {
+                edges.push((member, node(family), 0));
+                edges.push((member, node(family), 1));
+            }
+        }
+    }
     let mut per_class: [Vec<ResultDemand>; 2] = [Vec::new(), Vec::new()];
     for (class, level) in levels.iter_mut().enumerate() {
+        if class == 0 {
+            for &(callee, caller, c) in &edges {
+                if c == 0
+                    && caller.index() < n
+                    && prints(caller.index())
+                    && level[callee.index()] < Use::Likely
+                {
+                    level[callee.index()] = Use::Likely;
+                }
+            }
+        }
         // Uses, to a fixpoint: a forwarding caller passes its own demand on.
         loop {
             let mut changed = false;
@@ -206,7 +305,8 @@ pub(crate) fn compute(
         }
         // Unused: no use, complete callers, and every forwarding caller unused (greatest
         // fixpoint).
-        let mut unused: Vec<bool> = (0..n).map(|f| level[f] == Use::None && complete[f]).collect();
+        let mut unused: Vec<bool> =
+            (0..n + slots.len()).map(|f| level[f] == Use::None && f < n && complete[f]).collect();
         loop {
             let mut changed = false;
             for &(callee, caller, c) in &edges {
@@ -228,72 +328,157 @@ pub(crate) fn compute(
             })
             .collect();
     }
-    let demands = (0..n).map(|f| ResultDemands { int: per_class[0][f], vec: per_class[1][f] }).collect();
-    (demands, complete)
+    let demands = (0..n)
+        .map(|f| {
+            let int = match per_class[0][f] {
+                ResultDemand::Unknown if slot_void[f] => ResultDemand::Unused,
+                other => other,
+            };
+            ResultDemands { int, vec: per_class[1][f] }
+        })
+        .collect();
+    (demands, complete, slot_void)
 }
 
 /// Passed-on parameters (INTERFACE.md section 3): per function, the argument slots its summary
-/// reads beyond its parameter list that every direct call or tail call of it sets for it (a
-/// constant, or a value defined only for that call), taken in the ABI's order from the first
-/// slot after its parameters, without a gap. `likely` parameters: the callers' setting them is
-/// the evidence. A function with no direct caller gets none.
+/// reads beyond its parameter list that its direct calls and tail calls show to be arguments,
+/// taken in the ABI's order from the first slot after its parameters, without a gap. `likely`
+/// parameters: the callers' setting them is the evidence. A function with no direct caller
+/// gets none.
+///
+/// Per slot, every call must set it for the call or hold a constant in it, and one call at
+/// least must set it. `callers_apart` (the program's compiler compiles a function for
+/// callers it cannot see, and its callers for callees they cannot see: MSVC without
+/// link-time code generation, `Session::keeps_unread_results`) widens what counts, because
+/// such code keeps no value of its own in an argument register across a call (gcc and clang
+/// do, between the functions of one unit, and the wider rule gave SQLite's gcc builds 10 to
+/// 16 parameters too many): a value set again after the last change of the register sets
+/// the slot, any other value the caller made (no leftover of the register) is no evidence
+/// against it, and a call that moved the caller's own entry value there sets it once that
+/// register is a parameter of the caller. A caller that moved its entry value into the slot
+/// of a callee that gained it takes its own register as a passed-on parameter in turn
+/// (`GetString(result, id)` handing `id` to a callee whose callers all set it). All of it
+/// to a fixpoint: the sets only grow. `gained` holds the slots found so far (by an earlier
+/// call, by `forwarded_params`) and takes the new ones.
 pub(crate) fn passed_on_params(
     abi: &fd_ir::AbiDesc,
     summaries: &[std::sync::OnceLock<Summary>],
     records: &[Option<&DemandRecord>],
-) -> Vec<u16> {
-    let n = summaries.len();
-    // Per function: direct call sites, and per slot the sites that set it and those that only
-    // hold a constant in it.
+    callers_apart: bool,
+    gained: &mut [u16],
+) {
+    let n = summaries.len().min(gained.len());
+    let ints = abi.int_args.len().min(8);
+    // Per function: direct call sites, and per slot the sites that set it, those that only
+    // hold a constant in it, and those that hold another value of the caller's making.
     let mut sites = vec![0u32; n];
-    let mut set: Vec<[[u32; 2]; 16]> = vec![[[0; 2]; 16]; n];
-    for record in records.iter().flatten() {
+    let mut counts: Vec<[[u32; 3]; 8]> = vec![[[0; 3]; 8]; n];
+    // Sites that hold the caller's own entry value: (callee, caller, callee slot, caller slot,
+    // whether the site counts above already, whether the caller moved the value).
+    let mut forwards: Vec<(u32, u32, u8, u8, bool)> = Vec::new();
+    for (caller, record) in records.iter().enumerate().take(n.min(gained.len())) {
+        let Some(record) = record else { continue };
         for &(callee, _) in record.uses.iter() {
             if let Some(c) = sites.get_mut(callee.index()) {
                 *c += 1;
             }
         }
-        for &(callee, [slots, constants]) in record.extra.iter() {
-            let Some(counts) = set.get_mut(callee.index()) else { continue };
-            for (k, count) in counts.iter_mut().enumerate() {
-                if slots & (1 << k) != 0 {
+        for &(callee, [set, constants, prepared, again, low, high]) in record.extra.iter() {
+            // Evidence of code compiled apart only.
+            let (set, prepared) = if callers_apart { (set | again, prepared) } else { (set, 0) };
+            let Some(counts) = counts.get_mut(callee.index()) else { continue };
+            let moved = u32::from(low) | u32::from(high) << 16;
+            for (k, count) in counts.iter_mut().enumerate().take(ints) {
+                let from = (moved >> (4 * k)) & 0xf;
+                let strong = from & 7 != 0 && from & 8 == 0;
+                if set & (1 << k) != 0 {
                     count[0] += 1;
                 } else if constants & (1 << k) != 0 {
                     count[1] += 1;
+                } else if prepared & (1 << k) != 0 && !strong {
+                    count[2] += 1;
+                }
+                if strong {
+                    let counted = (set | constants) & (1 << k) != 0;
+                    forwards.push((
+                        callee.index() as u32,
+                        caller as u32,
+                        k as u8,
+                        (from & 7) as u8 - 1,
+                        counted,
+                    ));
                 }
             }
         }
     }
-    let ints = abi.int_args.len().min(16);
-    (0..n)
-        .map(|f| {
-            let Some(summary) = summaries[f].get() else { return 0 };
-            let shape = summary.params;
-            if shape.extra == 0 || shape.variadic || sites[f] < 2 {
-                return 0;
+    let shape_of = |f: usize| summaries.get(f).and_then(|s| s.get()).map(|s| s.params);
+    // Whether slot `j` is a parameter of `f` (Win64: its position's).
+    let holds = |f: usize, j: usize, gained: &[u16]| {
+        shape_of(f).is_some_and(|shape| {
+            let present = shape.present | gained.get(f).copied().unwrap_or(0);
+            present & (1 << j) != 0
+                || (abi.args_share_positions
+                    && abi.int_args.len() + j < 16
+                    && present & (1 << (abi.int_args.len() + j)) != 0)
+        })
+    };
+    let mut passed = vec![[0u32; 8]; n];
+    for _ in 0..MAX_PASSED_ROUNDS {
+        // Sites that pass their caller's own parameter on.
+        for p in passed.iter_mut() {
+            *p = [0; 8];
+        }
+        for &(callee, caller, k, j, counted) in &forwards {
+            if callers_apart && !counted && holds(caller as usize, usize::from(j), gained) {
+                passed[callee as usize][usize::from(k)] += 1;
             }
-            // Every site sets the slot or holds a constant in it, and one at least sets it. A
-            // constant counts as set only after a call that changes the register
+        }
+        let mut changed = false;
+        for f in 0..n {
+            let Some(shape) = shape_of(f) else { continue };
+            // One call says little; in code compiled apart, a call that sets the slot does.
+            if shape.extra == 0 || shape.variadic || sites[f] < if callers_apart { 1 } else { 2 } {
+                continue;
+            }
+            // A constant counts as set only after a call that changes the register
             // (`set_again`: the IR places a shared constant at its first use, so the caller's
             // own `xor ecx, ecx` before its first call looks like a constant `rep stos` left).
-            let all = |k: usize| set[f][k][0] >= 1 && set[f][k][0] + set[f][k][1] == sites[f];
-            let mut out = 0u16;
-            // The integer slots after the last parameter (Win64: the positions), in order.
-            let present = |k: usize| {
-                shape.present & (1 << k) != 0
-                    || (abi.args_share_positions && ints + k < 16 && shape.present & (1 << (ints + k)) != 0)
+            let all = |k: usize| {
+                let [set, constant, prepared] = counts[f][k];
+                let passed = passed[f][k];
+                set + passed >= 1 && set + constant + prepared + passed == sites[f]
             };
+            // The integer slots after the last parameter (Win64: the positions), in order.
+            let present = |k: usize| holds(f, k, gained);
             let start = (0..ints).rev().find(|&k| present(k)).map_or(0, |k| k + 1);
             for k in start..ints {
                 if shape.extra & (1 << k) == 0 || !all(k) {
                     break;
                 }
-                out |= 1 << k;
+                gained[f] |= 1 << k;
+                changed = true;
             }
-            out
-        })
-        .collect()
+        }
+        // A caller that moved its own entry value into a gained slot.
+        for &(callee, caller, k, j, _) in &forwards {
+            let (callee, caller, j) = (callee as usize, caller as usize, usize::from(j));
+            if gained[callee] & (1 << k) != 0
+                && !holds(caller, j, gained)
+                && shape_of(caller).is_some_and(|s| s.extra & (1 << j) != 0 && !s.variadic)
+            {
+                gained[caller] |= 1 << j;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
+
+/// Rounds of the passed-on parameters' fixpoint (each adds a slot somewhere; chains of
+/// forwarding functions are short).
+const MAX_PASSED_ROUNDS: usize = 16;
 
 /// Passed-on parameters through calls inside a call-graph component (INTERFACE.md section 3): a
 /// function that hands its own entry value of an integer argument register, unchanged, to a member
@@ -443,4 +628,111 @@ pub(crate) fn new_kinds(abi: &fd_ir::AbiDesc, summary: &Summary, demand: KindDem
         }
     }
     KindDemand { result_ptr, param_ptr }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    use super::*;
+
+    /// A function whose list holds `present` and whose summary reads `extra` beyond it.
+    fn summary(present: u16, extra: u16) -> OnceLock<Summary> {
+        let cell = OnceLock::new();
+        let params = ParamShape { present, extra, ..ParamShape::default() };
+        let _ = cell.set(Summary { known: true, params, ..Summary::default() });
+        cell
+    }
+
+    /// A caller's record: per call the callee and what the call holds in the callee's extra
+    /// slots (set, constant, prepared, set again, forwards).
+    fn record(calls: &[(u32, [u16; 4], u32)]) -> DemandRecord {
+        let uses = calls.iter().map(|c| (FuncId::from_u32(c.0), [Use::None; 2])).collect();
+        let extra = calls
+            .iter()
+            .map(|&(callee, [set, constant, prepared, again], forwards)| {
+                let masks = [set, constant, prepared, again, forwards as u16, (forwards >> 16) as u16];
+                (FuncId::from_u32(callee), masks)
+            })
+            .collect();
+        DemandRecord { uses, extra, ..DemandRecord::default() }
+    }
+
+    fn passed(summaries: &[OnceLock<Summary>], records: &[Option<DemandRecord>], apart: bool) -> Vec<u16> {
+        let records: Vec<Option<&DemandRecord>> = records.iter().map(Option::as_ref).collect();
+        let mut gained = vec![0u16; summaries.len()];
+        passed_on_params(&fd_x86::WIN64, summaries, &records, apart, &mut gained);
+        gained
+    }
+
+    /// Function 0 reads `rdx`, `r8` and `r9` beyond its one parameter; its callers are 1 and 2.
+    fn three() -> Vec<OnceLock<Summary>> {
+        vec![summary(0b0001, 0b1110), summary(0b0001, 0), summary(0b0001, 0)]
+    }
+
+    #[test]
+    fn every_call_sets_the_slot_or_holds_a_constant_and_one_sets_it() {
+        let records = [
+            None,
+            Some(record(&[(0, [0b0110, 0, 0, 0], 0)])),
+            Some(record(&[(0, [0b0010, 0b1100, 0, 0], 0)])),
+        ];
+        // rdx: set twice. r8: set once, a constant once. r9: a constant once, nothing once.
+        assert_eq!(passed(&three(), &records, false), [0b0110, 0, 0]);
+        // No gap: a slot nobody sets ends the list although a later one is set.
+        let records =
+            [None, Some(record(&[(0, [0b1100, 0, 0, 0], 0)])), Some(record(&[(0, [0b1100, 0, 0, 0], 0)]))];
+        assert_eq!(passed(&three(), &records, true), [0, 0, 0]);
+        // Constants alone are no evidence.
+        let records =
+            [None, Some(record(&[(0, [0, 0b0010, 0, 0], 0)])), Some(record(&[(0, [0, 0b0010, 0, 0], 0)]))];
+        assert_eq!(passed(&three(), &records, true), [0, 0, 0]);
+    }
+
+    /// What counts only in code whose compiler compiles every function apart (MSVC): a value
+    /// set again after a change of the register sets the slot, another value of the caller's
+    /// making is no evidence against it, and one call that sets the slot is enough.
+    #[test]
+    fn code_compiled_apart_counts_more() {
+        let records =
+            [None, Some(record(&[(0, [0, 0, 0, 0b0010], 0)])), Some(record(&[(0, [0, 0, 0b0010, 0], 0)]))];
+        assert_eq!(passed(&three(), &records, true), [0b0010, 0, 0]);
+        assert_eq!(passed(&three(), &records, false), [0, 0, 0]);
+        let one = [None, Some(record(&[(0, [0b0010, 0, 0, 0], 0)])), None];
+        assert_eq!(passed(&three(), &one, true), [0b0010, 0, 0]);
+        assert_eq!(passed(&three(), &one, false), [0, 0, 0]);
+        // A call that holds a leftover (none of the masks) is evidence against the slot.
+        let leftover =
+            [None, Some(record(&[(0, [0b0010, 0, 0, 0], 0)])), Some(record(&[(0, [0, 0, 0, 0], 0)]))];
+        assert_eq!(passed(&three(), &leftover, true), [0, 0, 0]);
+    }
+
+    /// A caller that moved its own entry value of `rdx` into a slot its callee gained takes
+    /// `rdx` as a passed-on parameter in turn (and its own callers then print it); an entry
+    /// value that never left its register gives nothing.
+    #[test]
+    fn a_moved_entry_value_follows_the_callees_gain() {
+        // 0: the callee. 1: sets rdx for it. 2: moved its own rdx there (slot 1, from slot 1),
+        // and reads rdx beyond its own list. 3 calls 2.
+        let summaries =
+            vec![summary(0b0001, 0b0010), summary(0b0001, 0), summary(0b0001, 0b0010), summary(0, 0)];
+        let moved = 2 << 4;
+        let records = [
+            None,
+            Some(record(&[(0, [0b0010, 0, 0, 0], 0)])),
+            Some(record(&[(0, [0b0010, 0, 0, 0], moved)])),
+            Some(record(&[(2, [0, 0, 0, 0], 0)])),
+        ];
+        for apart in [false, true] {
+            assert_eq!(passed(&summaries, &records, apart), [0b0010, 0, 0b0010, 0], "{apart}");
+        }
+        let untouched = (2 | 8) << 4;
+        let records = [
+            None,
+            Some(record(&[(0, [0b0010, 0, 0, 0], 0)])),
+            Some(record(&[(0, [0b0010, 0, 0, 0], untouched)])),
+            Some(record(&[(2, [0, 0, 0, 0], 0)])),
+        ];
+        assert_eq!(passed(&summaries, &records, true), [0b0010, 0, 0, 0]);
+    }
 }

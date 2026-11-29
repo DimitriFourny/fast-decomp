@@ -109,6 +109,65 @@ pub(crate) fn build_index(session: &Session, lists: &[OnceLock<Box<[VcallSite]>>
     counts
 }
 
+/// The virtual slots of the program, each with its implementations and its call sites' uses of
+/// the result (`demand::SlotFamily`; INTERFACE.md section 5, "One answer per virtual slot"). A
+/// slot belongs to the class that introduces it: the last class up the primary chain whose table
+/// at the same offset has it. A function folded into the tables of several slots is a member of
+/// each. Only the sites whose receiver's class the first pass knows are attached (the class flow
+/// runs after return demand).
+pub(crate) fn slot_families(
+    session: &Session,
+    records: &[Option<&crate::demand::DemandRecord>],
+) -> Vec<crate::demand::SlotFamily> {
+    use fd_discover::FuncId;
+    let classes = session.class_index();
+    let types = session.class_types();
+    let descendants = Descendants::new(classes, types);
+    let program = session.program();
+    let has = |c: ClassId, offset: i64, slot: u32| {
+        classes.table(c, offset).is_some_and(|t| classes.slots(t).len() > slot as usize)
+    };
+    let root = |class: u32, offset: i64, slot: u32| {
+        let mut at = ClassId(class);
+        for _ in 0..64 {
+            match types.primary_base(at) {
+                Some(base) if has(base, offset, slot) => at = base,
+                _ => break,
+            }
+        }
+        at
+    };
+    let mut ids: rustc_hash::FxHashMap<(u32, i64, u32), usize> = Default::default();
+    let mut families: Vec<crate::demand::SlotFamily> = Vec::new();
+    let mut found = Vec::new();
+    // In class order, so that the families' order does not depend on the hash map.
+    for c in classes.ids() {
+        for t in classes.tables(c) {
+            for slot in 0..classes.slots(t).len() as u32 {
+                let key = (root(c.0, t.offset, slot).0, t.offset, slot);
+                if ids.contains_key(&key) {
+                    continue;
+                }
+                descendants.implementations(classes, ClassId(key.0), key.1, key.2, &mut found);
+                let members = found.iter().filter_map(|&f| program.function_at(Va(f))).collect();
+                ids.insert(key, families.len());
+                families.push(crate::demand::SlotFamily { members, uses: Vec::new() });
+            }
+        }
+    }
+    let Some(index) = session.vcalls.get() else { return families };
+    for s in index.sites() {
+        let Some(class) = s.class() else { continue };
+        let Some(record) = records.get(s.function as usize).copied().flatten() else { continue };
+        let Ok(at) = record.vcall_uses.binary_search_by_key(&s.site, |u| u.0) else { continue };
+        let key = (root(class, s.offset, s.slot).0, s.offset, s.slot);
+        if let Some(&family) = ids.get(&key) {
+            families[family].uses.push((FuncId::from_u32(s.function), record.vcall_uses[at].1));
+        }
+    }
+    families
+}
+
 /// Compares each site's printed argument registers with the union of its implementations'
 /// parameters (their summaries, all known after the bottom-up pass), counts what reprocessing
 /// the functions that differ costs, and lists those sites (function, site, the union) in `out`.
@@ -136,6 +195,19 @@ pub(crate) fn measure_arguments(
             for &f in &found {
                 let summary = program.function_at(Va(f)).and_then(|id| summaries.get(id.index())?.get())?;
                 join |= summary.params.present;
+            }
+            // Win64: a position holds one argument. Where the implementations disagree on its
+            // register (one reads `rcx`, another only `xmm0`), the integer one stands for the
+            // position: the receiver is a pointer, and the call site prints the vector
+            // register where that is the one it sets.
+            let abi = session.abi();
+            if abi.args_share_positions {
+                let ints = abi.int_args.len().min(8);
+                for p in 0..ints.min(16 - ints) {
+                    if join & (1 << p) != 0 {
+                        join &= !(1 << (ints + p));
+                    }
+                }
             }
             (!found.is_empty()).then_some(join)
         });

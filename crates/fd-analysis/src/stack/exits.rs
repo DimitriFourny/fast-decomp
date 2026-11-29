@@ -63,6 +63,59 @@ fn holds_entry(func: &Function, cfg: &Cfg, value: Inst, reg: RegId, scratch: &mu
     true
 }
 
+/// Whether `value`, found in the callee-saved `reg`'s slot of an exit, is a reload of `reg` from
+/// a frame slot of the shape of its saved-register slot (`save_shaped`), directly or through
+/// block parameters whose other arguments are such reloads or `EntryReg reg`.
+fn reloads_saved(
+    func: &Function,
+    cfg: &Cfg,
+    abi: &AbiDesc,
+    scan: &Scan,
+    value: Inst,
+    reg: RegId,
+    scratch: &mut ExitScratch,
+) -> bool {
+    scratch.visited.clear();
+    scratch.stack.clear();
+    scratch.stack.push(value);
+    let mut reload = false;
+    while let Some(v) = scratch.stack.pop() {
+        if scratch.visited.contains(&v) {
+            continue;
+        }
+        if scratch.visited.len() >= ENTRY_WALK_LIMIT {
+            return false;
+        }
+        scratch.visited.push(v);
+        let data = func.inst(v);
+        match data.op {
+            Op::EntryReg if data.reg() == reg => {}
+            Op::Load => {
+                let saved = scan.access(v).and_then(|a| super::save_shaped(func, abi, scan, a.slot));
+                if saved != Some(reg) {
+                    return false;
+                }
+                reload = true;
+            }
+            Op::Param => {
+                let Some(block) = func.inst_block(v) else { return false };
+                let Some(index) = func.block_params(block).position(|p| p == v) else { return false };
+                for (&pred, &edge) in cfg.preds(block).iter().zip(cfg.pred_edges(block)) {
+                    if !cfg.is_reachable(pred) {
+                        continue;
+                    }
+                    match func.edge_args(edge).get(index) {
+                        Some(&arg) => scratch.stack.push(arg),
+                        None => return false,
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    reload
+}
+
 /// Narrows the `Return` and `TailCall` snapshots and records `FrameInfo::exits`, `preserved` and
 /// `balanced`. `cfg` must describe `func` as it is now (edges unchanged by promotion).
 pub(crate) fn narrow_exits(
@@ -98,6 +151,7 @@ pub(crate) fn narrow_exits(
         scratch.operands.extend_from_slice(&args[..head]);
         let mut preserved = RegSet::EMPTY;
         let mut clobbered = RegSet::EMPTY;
+        let mut restored = RegSet::EMPTY;
         let mut balance = Balance::Unknown;
         scratch.old_regs.clear();
         scratch.old_regs.extend_from_slice(reads);
@@ -118,6 +172,10 @@ pub(crate) fn narrow_exits(
             } else if abi.callee_saved.contains(reg) && holds_entry(func, cfg, value, reg, scratch) {
                 preserved.insert(reg);
                 continue;
+            } else if abi.callee_saved.contains(reg)
+                && reloads_saved(func, cfg, abi, scan, value, reg, scratch)
+            {
+                restored.insert(reg);
             } else {
                 let data = func.inst(value);
                 if data.op == Op::Undef && data.undef_reason() == UndefReason::Clobber && data.reg() == reg {
@@ -142,7 +200,8 @@ pub(crate) fn narrow_exits(
             let new = func.variadic(data.op, data.sub, data.ty, &[], &scratch.operands, site_id.as_u32());
             func.replace(inst, new);
         }
-        out.exits.push(ExitFrame { inst, tail_call, balance, preserved, clobbered });
+        out.premises.reloaded_saves |= !restored.is_empty();
+        out.exits.push(ExitFrame { inst, tail_call, balance, preserved, clobbered, restored });
     }
     if out.exits.is_empty() || has_ijump {
         preserved_everywhere = RegSet::EMPTY;
@@ -163,12 +222,20 @@ pub(crate) fn call_facts(
     scratch: &mut ExitScratch,
 ) {
     let shadow = i64::from(abi.shadow_space);
+    let rab = i64::from(abi.return_address_bytes);
     let escaped = !scan.escapes.is_empty();
     for site in &scan.sites {
-        let SiteKind::Call { .. } = site.kind else { continue };
+        let tail = match site.kind {
+            SiteKind::Call { .. } => false,
+            // A jump made at the entry stack pointer: the callee's stack arguments are this
+            // function's own incoming slots, as if a call were made one return address up.
+            SiteKind::TailCall if site.sp.exact() == Some(0) => true,
+            _ => continue,
+        };
         let call = site.inst;
-        let sp = site.sp.exact();
-        let area_end = live.area_end(call).unwrap_or(0);
+        let sp = if tail { Some(rab) } else { site.sp.exact() };
+        // (No slot is live after a tail call: the area is bounded by the argument positions.)
+        let area_end = if tail { rab + shadow + 8 * 32 } else { live.area_end(call).unwrap_or(0) };
         let first = out.stack_args.len() as u32;
         if let Some(sp) = sp {
             let start = sp + shadow;
@@ -194,13 +261,28 @@ pub(crate) fn call_facts(
                     _ => {}
                 }
             }
-            let mut offset = start;
-            while let Some(&(lo, size, value, store)) = scratch.positions.iter().find(|p| p.0 == offset) {
-                out.stack_args.push(StackArg { offset: lo, size, value, store });
-                offset += 8;
+            if tail {
+                // Every position written: one the function left alone still holds its own
+                // incoming argument, so a gap does not end the list.
+                scratch.positions.retain(|p| (p.0 - start) % 8 == 0);
+                scratch.positions.sort_unstable_by_key(|p| p.0);
+                for &(lo, size, value, store) in &scratch.positions {
+                    out.stack_args.push(StackArg { offset: lo, size, value, store });
+                }
+            } else {
+                let mut offset = start;
+                while let Some(&(lo, size, value, store)) = scratch.positions.iter().find(|p| p.0 == offset) {
+                    out.stack_args.push(StackArg { offset: lo, size, value, store });
+                    offset += 8;
+                }
             }
         }
         let count = out.stack_args.len() as u32 - first;
-        out.calls.push(CallFrame { inst: call, sp, args: (first, count), area_end });
+        let frame = CallFrame { inst: call, sp, args: (first, count), area_end };
+        if tail {
+            out.tail_calls.push(frame);
+        } else {
+            out.calls.push(frame);
+        }
     }
 }

@@ -29,7 +29,10 @@ looked for next to it; one that does not match is reported on standard error and
 ([NAMES.md](../internals/NAMES.md)). `--libsig FILE[,FILE...]` adds signature files for library
 recognition and `--no-libsig` turns it off ([LIBID.md](../internals/LIBID.md): statically linked
 library functions named by their code, `likely`; the project's `libsig/`, the user's directory
-and the shipped files are used otherwise). Nothing is interactive.
+and the shipped files are used otherwise). `--compiler msvc|gnu` states the compiler family
+instead of what the image says ([IMAGE.md](../internals/IMAGE.md#compiler-family); `info` prints
+what was read): it decides how a result nobody reads is printed (INTERFACE.md section 5).
+Nothing is interactive.
 
 **The project** ([PROJECT.md](PROJECT.md)): every command that reads a binary (`functions`,
 `disasm`, `ir`, `decompile`, `export`, `strings`, `xrefs`, `classes`, `class`, `vtables`, `bench`,
@@ -60,7 +63,7 @@ or a form that is unique, such as the C name). `--address VA` is the entry or an
 
 ## info
 
-Format, architecture, ABI, image base, entry points, sections, imports per library, exports,
+Format, architecture, ABI, the compiler family and what says so, image base, entry points, sections, imports per library, exports,
 symbols, function hints by source, debug pointers (PDB, build id, debuglink, Mach-O UUID, DWARF),
 loader warnings; for x86-64 images also the discovery counters and the debug names read
 (`debug names  pdb from …/sqlite-pe-O2.pdb: 890 functions (481 with parameters), 185 data`).
@@ -69,6 +72,7 @@ loader warnings; for x86-64 images also the discovery counters and the debug nam
 ```
 $ fast-decomp info bin/sqlite-gcc-O2
 format       Elf, X86_64, ABI SysV
+compiler     gnu (an ELF file (gcc or clang))
 image base   0x0
 file size    1220648 bytes
 entry        0xa570 (Main)
@@ -390,7 +394,7 @@ A summary line goes to standard error:
 <!-- output-corpus: fast-decomp export "$FD_CORPUS/bin/sqlite-gcc-O2" --out sqlite-export 2>&1 -->
 ```
 $ fast-decomp export bin/sqlite-gcc-O2 --out sqlite-export
-fast-decomp: 1646 functions in ... s (... functions/s), 11646618 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
+fast-decomp: 1646 functions in ... s (... functions/s), 11658175 bytes written, peak RSS ... MB; 0 internal errors, 0 verify failures, 0 size cut-offs, 1 with likely facts withdrawn
 ```
 
 The files are byte-identical for any `--jobs`.
