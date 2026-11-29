@@ -125,9 +125,18 @@ reason (`MemoryReason`):
    beyond that (a struct written by fields and copied whole, an `int` read as a `long`) stay memory;
 3. the entry block has no predecessors (`EntryLoop`: entry values could not be merged);
 4. it is not live after a call while (partly) below that call's stack pointer (`BelowCall`: the return
-   address push and the callee's frame overwrite it);
+   address push and the callee's frame overwrite it). A call whose stack pointer is not provable (after
+   a dynamic allocation) counts for every slot except a saved-register slot (rule 5): the registers are
+   saved before the frame is allocated and the frame only grows down from there (P8(b), P8(d)), so the
+   function's `mov rbx, [rbp+0x30]` after `_alloca` reads what it saved;
 5. it is a *saved-register slot* (every store writes `EntryReg r` of one callee-saved `r`, its range is
-   `r`'s width, no escape is located inside it): promoted under P8(b), whatever the escapes; otherwise
+   `r`'s width, no escape is located inside it): promoted under P8(b), whatever the escapes; otherwise An escape "located inside it" does not count when it is a frame address in a
+   callee-saved register that a call's snapshot lists (`Escape::handed_on`): a callee whose summary
+   reads `rbp` gets the caller's frame pointer, which MSVC's `mov rbp, rsp` after the pushes leaves
+   pointing at the last register saved, and by premise P1 code uses a callee-saved register it
+   did not set only to hand it back. (It stays an escape for every other slot.) A slot of this shape
+   that is still not promoted is reported per exit that reloads its register from it
+   (`ExitFrame::restored`), for the interface stage (INTERFACE.md section 2);
 6. it is not live after a call while (partly) inside the call's shadow space (`BelowCall`), and
 7. the escape rule allows it (`Escaped`): under *whole frame* no escape exists in the function; under
    *floor* the slot lies entirely below every escape's floor and no escape is unbounded.
@@ -252,6 +261,16 @@ the function has an escape, also until a store through a pointer that is not a f
 latest store to each position `s(X) + shadow + 8k`, `k = 0, 1, …`, below `L(X)`, of at most 8 bytes, in
 ABI slot order, stopping at the first position without one. These stores stay in the IR (they are
 observable by the rule of section 3). The interface stage decides which are arguments.
+
+For each `TailCall` made at the entry stack pointer (`FrameInfo::tail_calls`): the callee's stack
+arguments are the function's own incoming argument slots (`entry_sp + return_address_bytes + shadow +
+8k`), so the record is that of a call made one return address higher, and its candidates are every
+such slot stored in the jump's block, gaps allowed: a slot the function did not write still holds its
+own incoming argument, which the interface stage prints from the slot's entry load
+(`sub_140972250(v10, v11, a3, a4, v6, v7); return;` for MSVC's stores into `[rsp+0x28]` and
+`[rsp+0x30]` before `jmp`; until this record the text printed the stores and then
+`__unset(stack_28), __unset(stack_30)`). The stores are left out of the statement list: after the jump
+nothing of this function reads the slots.
 
 ## 6. Stack inputs
 

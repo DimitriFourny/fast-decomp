@@ -149,6 +149,33 @@ What is left, read by hand:
   Structures by value go by hidden reference (ordinary pointer arguments); `__vectorcall` does not
   occur in this image.
 
+### Interfaces on MSVC code (measured against three PDBs)
+
+What MSVC's code generation changes for the interface stage, each with its rule and its test
+(`crates/fd-pipeline/tests/msvc_sigs.rs`, a hand-written fixture in MSVC's shapes); the numbers
+are in INTERFACE.md sections 2, 3 and 5:
+
+- **Frames.** `push`es, then `mov rbp, rsp` (or `lea rbp, [rsp-N]`): the frame pointer is the
+  address of the last register pushed, and it reaches every callee whose summary reads `rbp`.
+  That is no escape of the save slot (STACK.md section 3, rule 5), and a register reloaded from
+  a save slot the analysis could not follow is preserved by premise (INTERFACE.md section 2):
+  callee-saved registers are no longer outputs of calls.
+- **Results.** MSVC without link-time code generation keeps a result nobody reads and leaves
+  scratch values and callees' results in `rax` of `void` functions; `jmp` ends most small
+  functions. A result must be *set for the caller* or read by one (INTERFACE.md section 3).
+- **Variadic functions.** All four registers are homed and `va_start` takes the address after
+  the last fixed home slot (INTERFACE.md section 3, "Variadic definitions").
+- **Tail calls with stack arguments.** The jumping function writes the outgoing arguments into
+  its own incoming slots (STACK.md section 5).
+- **Link-time code generation** (OpenRCT2). Premise P1 is about callees *without* a summary;
+  a direct callee is described by its body, so a callee LTCG knows not to change `rdx` or `r8`
+  is handled like gcc's IPA-RA (ARCHITECTURE.md lesson 5). What LTCG changes beyond that is the
+  interface itself: a parameter the callee does not read is not passed (the PDB prototype still
+  lists it), and internal functions may take arguments in other registers. The first shows as
+  "fewer" parameters and arguments than the prototype on both tools; the second as an input
+  named after its register (`uint64_t r10; // = r10 at entry`), never as an invented argument.
+  Not measured separately.
+
 ## fd-data
 
 - MSVC RTTI (`??_R4` complete object locators): 1,172 tables, 1,158 with a class name (1,154 also

@@ -51,7 +51,7 @@ one is flagged in its header. They are, with the numbering the headers use:
 
 | | Premise | When it could be false |
 | --- | --- | --- |
-| P1 | A callee whose summary is not available at the call (an indirect call, an import without a prototype, a direct callee in the caller's own call cycle) follows the platform ABI: it preserves the callee-saved registers, returns with the stack pointer where the ABI says, reads only argument registers, and what it leaves in the other caller-saved registers is not used. No code reads a status flag it did not set. | hand-written assembly, custom conventions between functions (they show as `__clobbered_*` reads, not as wrong values) |
+| P1 | A callee whose summary is not available at the call (an indirect call, an import without a prototype, a direct callee in the caller's own call cycle) follows the platform ABI: it preserves the callee-saved registers, returns with the stack pointer where the ABI says, reads only argument registers, and what it leaves in the other caller-saved registers is not used. No code reads a status flag it did not set. | hand-written assembly, custom conventions between functions (they show as `__clobbered_*` reads, not as wrong values). The same is assumed of a function with a summary for a callee-saved register that it reloads from its own save slot where the analysis could not follow the slot (its header then says `P1/P8(b) a callee-saved register reloaded from its save slot holds its entry value`): its callers read the register after the call as their own value. A body that returns with anything else in the register (a constant, a computation, a load from elsewhere) is proven to change it, and its callers print the register as an output of the call (`/*out rbx*/`) |
 | P2 | The floating-point control register holds the ABI default at entry (round to nearest, exceptions masked). | code that changes the rounding mode across calls |
 | P3 | The direction flag is clear at entry and at calls. | never in ABI-conforming code |
 | P4 | A call not proven `noreturn` returns to the next instruction with the caller's frame intact. | `longjmp`-like control flow, exceptions unwinding through the caller (the code after the call is then simply not reached) |
@@ -98,7 +98,7 @@ doing so (INTERFACE.md and EMIT.md have the details):
 
 | Heuristic | What it could hide | What prevents it |
 | --- | --- | --- |
-| Return demand, the leftover rule (a `likely` `void`) | the computation of the result | a `void` that would leave a computation chain out is refused; and the likely-facts check of every text takes back any likely decision that still hides one |
+| Return demand, the leftover rule, a weak result candidate (a `likely` `void`: the function leaves in `rax` only a callee's result or a value it uses elsewhere, and no known caller reads it) | the computation of the result | a `void` that would leave a computation chain out is refused; and the likely-facts check of every text takes back any likely decision that still hides one |
 | The `rax`/`xmm0` choice | the other register's computation | the register holding the computation is chosen; both are printed (`__regs_t`) when both hold one |
 | A `likely` result width (`uint8_t f()`) | what the rest of the register holds | a width that would leave out a computation in the rest of the register is not taken (found on node) |
 | Guessed argument lists (indirect calls, virtual calls, calls in the caller's own call cycle) | arguments computed for the call | the likely-facts check of every text: a list that leaves such a computation out is taken back to the argument registers |
@@ -107,6 +107,14 @@ doing so (INTERFACE.md and EMIT.md have the details):
 | Passed-on parameters | nothing (they add arguments) | |
 | Types, structures, class flow, kind demand, names from strings | nothing: names and types only; every conversion prints exactly | the typed and untyped texts are compiled and run against each other (`fd-pipeline/tests/types.rs`) |
 | A project's asserted signature | an asserted `void` hides the code's result | not prevented: an asserted fact is your statement (the header notes it when the value is proven) |
+
+What a `likely` `void` or a `likely` result says, exactly: the machine code leaves the value
+in the register either way, and a `void` text leaves out no computation. On a program built with
+MSVC a function whose exits only leave a callee's result (or a scratch value) in `rax` prints
+`void` unless a caller in the program reads the register after calling it; a function the
+program only reaches through a pointer (a callback, a virtual method) may therefore print `void`
+where its source returns the callee's result. Read the header's `result likely` as "decided by
+that rule", not as "the source says so".
 
 ## What the checks do not cover
 

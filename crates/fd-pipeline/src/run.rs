@@ -598,7 +598,19 @@ impl Session {
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
-            let (demands, complete) = demand::compute(self.program(), self.image(), &all);
+            let keeps_unread = self.abi().args_share_positions;
+            // The functions that print an integer result whatever their callers do.
+            let prints = |f: usize| {
+                keeps_unread
+                    && summaries[f].get().is_some_and(|s| {
+                        let r = s.result;
+                        r.kind == fd_analysis::interface::ResultKind::Value
+                            && !r.weak
+                            && r.reg == self.abi().int_results.first().copied()
+                            && all[f].is_some_and(|rec| rec.sensitive != Some(demand::UNUSED_VOIDS))
+                    })
+            };
+            let (demands, complete) = demand::compute(self.program(), self.image(), &all, &prints);
             let kinds = demand::kinds(n, &all);
             let mut extra_params = demand::passed_on_params(self.abi(), &summaries, &all);
             demand::forwarded_params(self.abi(), &schedule, &summaries, &all, &mut extra_params);
@@ -631,7 +643,6 @@ impl Session {
             }
             // Per function, its demand and whether it has virtual calls' arguments (`None`: not
             // processed again whatever the flow says: no summary or no record).
-            let keeps_unread = self.abi().args_share_positions;
             let demand_of = |f: usize| -> Option<(Demand, bool)> {
                 // What changes a decision (INTERFACE.md section 5): a caller that reads the
                 // register a weak candidate leaves (the first text printed `void`), or callers

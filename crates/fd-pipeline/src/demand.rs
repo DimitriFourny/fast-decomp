@@ -188,10 +188,16 @@ fn callers(
 /// caller. A result register is `Unused` only when no caller can read it: any use as an
 /// argument (proven or `likely`, or a snapshot entry a callee may read), a store, a comparison
 /// counts, and a caller that returns it unchanged counts as its own callers' use.
+///
+/// `prints` (where the compiler keeps unread results, INTERFACE.md section 5): the function
+/// prints its integer result whatever its callers do. A callee's result that reaches such a
+/// function's result is shown by its text (`return f(x) * 5;`, `return f(x);`), so it counts as
+/// read: the callee, were it a weak candidate, prints its value.
 pub(crate) fn compute(
     program: &Program,
     image: &Image,
     records: &[Option<&DemandRecord>],
+    prints: &dyn Fn(usize) -> bool,
 ) -> (Vec<ResultDemands>, Vec<bool>) {
     let n = program.num_functions();
     // Both fixpoints below are of monotone systems: the order of the edges changes only how many
@@ -199,6 +205,13 @@ pub(crate) fn compute(
     let (complete, mut levels, edges) = callers(program, image, records);
     let mut per_class: [Vec<ResultDemand>; 2] = [Vec::new(), Vec::new()];
     for (class, level) in levels.iter_mut().enumerate() {
+        if class == 0 {
+            for &(callee, caller, c) in &edges {
+                if c == 0 && prints(caller.index()) && level[callee.index()] < Use::Likely {
+                    level[callee.index()] = Use::Likely;
+                }
+            }
+        }
         // Uses, to a fixpoint: a forwarding caller passes its own demand on.
         loop {
             let mut changed = false;

@@ -334,7 +334,10 @@ reported by the CLI; a function whose code visibly violates one (e.g. writes MXC
   registers proven never to hold a value; a tail callee in the caller's own cycle of tail calls is
   described by the fixpoint of that cycle's summaries. A direct callee that hands back a value in a
   non-result caller-saved register (a custom convention) therefore shows up as a visible
-  `__clobbered_<reg>` read, not as a wrong value.
+  `__clobbered_<reg>` read, not as a wrong value. A callee-saved register is *written* by a direct
+  callee only where its body shows it (some return holds something else there); a body that reloads
+  the register from its save slot, which the analysis could not make a value, preserves it by this
+  premise and P8(b), as a callee without a summary does.
 - **P2 Default FP environment.** MXCSR (and FPCR on AArch64) hold the ABI default at entry: round to
   nearest, exceptions masked, no DAZ/FTZ.
 - **P3 Direction flag clear** at function entry and at calls, as both x86-64 ABIs require. It takes

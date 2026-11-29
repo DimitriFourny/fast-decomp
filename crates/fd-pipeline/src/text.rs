@@ -744,6 +744,12 @@ pub(crate) fn write_interface(
     out.push_str("; result ");
     out.push_str(if result.kind == ResultKind::Unknown { "undecided" } else { result.evidence.name() });
     out.push_str(if result.forwarded { ", forwarded from a callee" } else { "" });
+    if let Some(reg) = i.result.candidate.and_then(|c| c.reg) {
+        // A weak candidate left out (INTERFACE.md section 3, "Set for the caller").
+        out.push_str(", ");
+        out.push_str(reg_name(reg));
+        out.push_str(" holds a value at every return that nothing sets for a caller and no known caller reads");
+    }
     out.push_str(if i.result.from_prototype { ", from the prototype of its name" } else { "" });
     out.push_str("]\n");
     let set = |out: &mut String, label: &str, set: fd_ir::RegSet| {
