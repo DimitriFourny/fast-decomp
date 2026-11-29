@@ -28,6 +28,35 @@ pub enum Abi {
     Darwin,
 }
 
+/// The compiler family that made the image, as far as the file says ([`Toolchain`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Compiler {
+    /// Microsoft's compiler (`cl`), or one that cannot be told from it by the file (clang-cl
+    /// uses the same runtime and linker).
+    Msvc,
+    /// gcc or clang with the GNU runtime: every ELF, and a PE built for mingw-w64.
+    Gnu,
+    /// A PE that carries no mark of either.
+    Unknown,
+}
+
+impl Compiler {
+    pub fn name(self) -> &'static str {
+        match self {
+            Compiler::Msvc => "msvc",
+            Compiler::Gnu => "gnu",
+            Compiler::Unknown => "unknown",
+        }
+    }
+}
+
+/// The compiler family and what in the file says so (`Image::toolchain`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Toolchain {
+    pub compiler: Compiler,
+    pub evidence: &'static str,
+}
+
 /// Access rights of a mapping or section.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Perm(u8);

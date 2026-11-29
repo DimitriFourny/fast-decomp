@@ -598,7 +598,7 @@ impl Session {
         if with_demand {
             let t = fd_core::phase!("run.demand");
             let all: Vec<Option<&DemandRecord>> = demand_records.iter().map(OnceLock::get).collect();
-            let keeps_unread = self.abi().args_share_positions;
+            let keeps_unread = self.keeps_unread_results();
             // The functions that print an integer result whatever their callers do.
             let prints = |f: usize| {
                 keeps_unread

@@ -379,7 +379,8 @@ pub struct InterfaceContext<'a> {
     pub result_demand: ResultDemands,
     /// The program's compiler keeps a result no caller reads (MSVC without link-time code
     /// generation cannot change a function's interface; gcc and clang drop the computation of
-    /// a local function's unused result). Set by the pipeline for Win64 programs. When set, a
+    /// a local function's unused result). Set by the pipeline by the program's compiler family
+    /// (`fd_image::Toolchain`), not by its ABI: gcc code on Win64 (mingw) takes the other rule. When set, a
     /// value set for the caller stays the result although every known caller ignores it, and a
     /// weak candidate ([`ResultShape::weak`]) whose callers are not all known prints `void`;
     /// when not, a `likely` value no caller can read prints `void` and a weak candidate with

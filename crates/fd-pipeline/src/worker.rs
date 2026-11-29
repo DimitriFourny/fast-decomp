@@ -927,7 +927,7 @@ impl Worker {
                 written: Some(self.written),
                 verify: verify.is_some(),
                 result_demand: demand.result,
-                weak_unread_void: session.abi().args_share_positions,
+                weak_unread_void: session.keeps_unread_results(),
                 extra_params: demand.extra_params,
                 virtual_args: &virtual_args,
             },

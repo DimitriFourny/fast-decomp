@@ -519,17 +519,21 @@ When the slice holds an operation computed from another operation of the
   independently on the text (`fd_emit::check_likely`, EMIT.md section 7).
 
 What demand does with a `likely` integer result depends on whether the program's compiler keeps
-a result nobody reads (`InterfaceContext::weak_unread_void`, set by the pipeline for Win64
-programs):
+a result nobody reads (`InterfaceContext::weak_unread_void`). That is a property of the
+compiler, not of the ABI, so the pipeline sets it from the image's compiler family
+(`Session::keeps_unread_results`, from `Image::toolchain`, IMAGE.md "Compiler family"): on for
+`Msvc`, off for `Gnu` (every ELF, and a PE built for mingw-w64: Godot, the corpus's PE builds),
+and for a PE that says nothing (`Unknown`) on, the rule of the tool's main target. "MSVC" and
+"gcc, clang" below name the family, whatever the ABI:
 
 | | callers all known, none reads it (`Unused`) | a caller reads it (`Used`, `UsedProven`) | callers not all known (`Unknown`) |
 | --- | --- | --- | --- |
-| System V (gcc and clang drop the computation of a local function's unread result) | `void` (likely, by demand), under the second rule | value; proven when a caller computes with it | value (likely) |
-| Win64, set for the caller | value (likely): MSVC without link-time code generation cannot change the interface, so `return 0;` stays in a function nobody asks | value; proven when a caller computes with it | value (likely) |
-| Win64, a constant beside a call's result (`unused_voids`) | `void` (likely) | value | value (likely) |
-| Win64, weak candidate | `void` (likely) | value, `likely` whatever the use (a leftover merged into the register on another path is used too) | `void` (likely) |
+| gcc, clang (they drop the computation of a local function's unread result) | `void` (likely, by demand), under the second rule | value; proven when a caller computes with it | value (likely) |
+| MSVC, set for the caller | value (likely): MSVC without link-time code generation cannot change the interface, so `return 0;` stays in a function nobody asks | value; proven when a caller computes with it | value (likely) |
+| MSVC, a constant beside a call's result (`unused_voids`) | `void` (likely) | value | value (likely) |
+| MSVC, weak candidate | `void` (likely) | value, `likely` whatever the use (a leftover merged into the register on another path is used too) | `void` (likely) |
 
-So on Win64 the first text of a weak candidate is `void`, and the second pass prints the value
+So for MSVC code the first text of a weak candidate is `void`, and the second pass prints the value
 of those a caller reads; a run without demand prints them `void`. All of it under the second
 rule (a `void` that would delete computation is refused). Measured on the functions of three
 MSVC games whose PDB prototype is known (own functions both tools print; `main` 3f73f8f → this
@@ -540,6 +544,27 @@ change; Ghidra 12.2 in parentheses):
 | OpenTTD 14.1 (21,915) | 16,771 (76.5 %) → 20,716 (94.5 %) (96 %) | 4,275 → 522 | 869 → 677 |
 | GZDoom 4.7.1 (9,396) | 7,739 (82.4 %) → 8,633 (91.9 %) (98 %) | 1,300 → 426 | 357 → 337 |
 | OpenRCT2 0.5.7 (9,195) | 6,399 (69.6 %) → 8,825 (96.0 %) (99 %) | 2,236 → 303 | 560 → 67 |
+
+**The mingw side, against truth.** Until this was keyed on the family, gcc and clang code on
+the Win64 ABI took MSVC's rule unmeasured. Measured on clang 22 code for mingw-w64 (zig; no
+mingw gcc exists on the build machine, and Godot has no truth): `sqlite-cv.exe` and `lua-cv.exe`
+are SQLite 3.54.1 and Lua 5.4 built `-O2 -g -gcodeview`, exported without their PDB and compared
+by address with its prototypes (every function, statics included); `sqlite-pe-O2.exe` and
+`lua-pe-O2.exe` are the corpus builds, whose PDB names only the public functions, against the
+source (`scripts/sig.py`, export with `--pdb`). `--compiler msvc` gives MSVC's rule, `--compiler
+gnu` the rule before the first change (the System V row), which is also the final rule for the
+family:
+
+| Build (functions compared) | MSVC's rule: value for `void` / `void` for value (right) | gcc and clang's rule, final (right) |
+| --- | --- | --- |
+| `sqlite-cv.exe` (2,016) | 75 / 137 (89.5 %) | 120 / 66 (90.8 %) |
+| `lua-cv.exe` (652) | 36 / 37 (88.8 %) | 41 / 17 (91.1 %) |
+| `sqlite-pe-O2.exe` (285 public) | 8 / 30 | 20 / 1 |
+| `lua-pe-O2.exe` (333 public) | 28 / 8 | 25 / 10 |
+
+MSVC's rule prints `void` for the weak candidates nobody is known to read, which on this code
+are mostly API functions that return a callee's result (30 of SQLite's 285 public functions):
+the rule belongs to MSVC's code, where a function nobody reads is `void` four times in five.
 
 The evidence behind the table, from the same three PDBs (functions by what their returning exits
 hold in `rax`, truth `void` / value): an argument register's entry value 2 / 31,173; a

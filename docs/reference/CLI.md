@@ -29,7 +29,10 @@ looked for next to it; one that does not match is reported on standard error and
 ([NAMES.md](../internals/NAMES.md)). `--libsig FILE[,FILE...]` adds signature files for library
 recognition and `--no-libsig` turns it off ([LIBID.md](../internals/LIBID.md): statically linked
 library functions named by their code, `likely`; the project's `libsig/`, the user's directory
-and the shipped files are used otherwise). Nothing is interactive.
+and the shipped files are used otherwise). `--compiler msvc|gnu` states the compiler family
+instead of what the image says ([IMAGE.md](../internals/IMAGE.md#compiler-family); `info` prints
+what was read): it decides how a result nobody reads is printed (INTERFACE.md section 5).
+Nothing is interactive.
 
 **The project** ([PROJECT.md](PROJECT.md)): every command that reads a binary (`functions`,
 `disasm`, `ir`, `decompile`, `export`, `strings`, `xrefs`, `classes`, `class`, `vtables`, `bench`,

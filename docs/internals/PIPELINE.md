@@ -399,10 +399,10 @@ not an entry point, not the target of a relocated pointer or of an address used 
 least one direct caller) and none of which uses the register (a forwarding caller counts as its
 own callers' use, to a fixpoint) is `Unused` for it (`ResultDemands`). Which functions are
 processed again, in parallel, with their demand depends on the platform (INTERFACE.md section 5
-has the table and its measurements; `DemandRecord::sensitive`): on System V every function whose
+has the table and its measurements; `DemandRecord::sensitive`): for gcc and clang code (the compiler family, IMAGE.md) every function whose
 result was a `likely` value (not from a prototype) whose register is `Unused` (its result
 becomes `void`, `likely`, by demand, unless that would leave a computation out of the text, or
-the other register, read by a caller, becomes the result); on Win64 the functions whose first
+the other register, read by a caller, becomes the result); for MSVC code the functions whose first
 text printed `void` over a weak candidate (`FuncResult::candidate`) that a caller reads (`Used`,
 `UsedProven`: the candidate is printed), those whose value rests on a constant beside a call's
 result and is `Unused`, and those whose other result register alone is read. A caller that

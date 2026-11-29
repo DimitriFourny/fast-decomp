@@ -9,8 +9,13 @@
 use fd_pipeline::{MemorySink, Options, RunOptions, Selector, Session};
 
 fn run() -> (Session, MemorySink) {
+    run_as(None)
+}
+
+fn run_as(compiler: Option<fd_pipeline::Compiler>) -> (Session, MemorySink) {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/msvc_sigs.dll");
-    let session = fd_pipeline::open(path, &Options { jobs: 2, ..Options::default() }).expect("open");
+    let session =
+        fd_pipeline::open(path, &Options { jobs: 2, compiler, ..Options::default() }).expect("open");
     let mut sink = MemorySink::default();
     session.run(&RunOptions::default(), &mut sink).expect("run");
     (session, sink)
@@ -54,6 +59,46 @@ fn a_callee_result_left_in_rax_is_a_result_only_when_a_caller_reads_it() {
     assert!(ctor.contains("*ctor(") && ctor.contains("return a1;"), "{ctor}");
     let moved = text(&session, &sink, "moved_back");
     assert!(moved.contains("int32_t moved_back(") && moved.contains("return v1;"), "{moved}");
+}
+
+/// The rule for unread results follows the compiler family, not the ABI: the same Win64 code
+/// read as gcc's or clang's (mingw) keeps the callee's result of a function whose callers are
+/// not known, as on System V.
+#[test]
+fn the_result_rule_is_keyed_on_the_compiler_family() {
+    use fd_pipeline::Compiler;
+    let (session, sink) = run();
+    // The fixture has no runtime and lld's linker version: Microsoft's family by the last rule.
+    assert_eq!(session.toolchain().compiler, Compiler::Msvc, "{:?}", session.toolchain());
+    assert!(session.keeps_unread_results());
+    assert!(text(&session, &sink, "leaves_callee_result").contains("void leaves_callee_result("));
+    let (session, sink) = run_as(Some(Compiler::Gnu));
+    assert!(!session.keeps_unread_results());
+    let leaves = text(&session, &sink, "leaves_callee_result");
+    assert!(!leaves.contains("void leaves_callee_result("), "{leaves}");
+    assert!(leaves.contains("return value7(a1);"), "{leaves}");
+}
+
+/// What each corpus image says about its compiler (IMAGE.md, "Compiler family").
+#[test]
+fn corpus_images_name_their_compiler_family() {
+    use fd_pipeline::Compiler;
+    let Ok(corpus) = std::env::var("FD_CORPUS") else {
+        println!("FD_CORPUS is not set: skipped");
+        return;
+    };
+    for (file, family) in [
+        ("bin/sqlite-gcc-O2", Compiler::Gnu),
+        ("bin/sqlite-pe-O2.exe", Compiler::Gnu),
+        ("bin/lua-pe-O2.exe", Compiler::Gnu),
+        ("small/m-pe-O2.exe", Compiler::Gnu),
+        ("big/ninja-msvc-nortti.exe", Compiler::Msvc),
+        ("big/openttd-msvc.exe", Compiler::Msvc),
+    ] {
+        let path = std::path::Path::new(&corpus).join(file);
+        let image = fd_pipeline::Image::open(&path).unwrap_or_else(|e| panic!("{file}: {e:?}"));
+        assert_eq!(image.toolchain().compiler, family, "{file}: {:?}", image.toolchain());
+    }
 }
 
 #[test]

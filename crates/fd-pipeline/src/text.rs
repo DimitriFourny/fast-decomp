@@ -627,6 +627,8 @@ fn end_name(end: &BlockEnd) -> &'static str {
 /// Appends a summary of the image: format, sections, imports, hints, debug pointers.
 pub fn image_info(image: &Image, out: &mut String) {
     let _ = writeln!(out, "format       {:?}, {:?}, ABI {:?}", image.format(), image.arch(), image.abi());
+    let toolchain = image.toolchain();
+    let _ = writeln!(out, "compiler     {} ({})", toolchain.compiler.name(), toolchain.evidence);
     let _ = writeln!(out, "image base   {:#x}", image.image_base());
     let _ = writeln!(out, "file size    {} bytes", image.data().len());
     for entry in image.entry_points() {

@@ -21,6 +21,7 @@ mod map;
 mod msvc_eh;
 mod pe;
 mod read;
+mod toolchain;
 mod types;
 
 pub use image::Image;
