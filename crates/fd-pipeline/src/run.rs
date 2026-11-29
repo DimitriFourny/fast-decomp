@@ -647,8 +647,10 @@ impl Session {
                 // What changes a decision (INTERFACE.md section 5): a caller that reads the
                 // register a weak candidate leaves (the first text printed `void`), or callers
                 // that compute with the other result register and none with the printed one.
-                let result = all[f].and_then(|r| r.sensitive).map(|class| (class, demands[f])).filter(
-                    |&(class, d)| match class {
+                let result = all[f]
+                    .and_then(|r| r.sensitive)
+                    .map(|class| (class, demands[f]))
+                    .filter(|&(class, d)| match class {
                         demand::WEAK_CANDIDATE => {
                             matches!(d.int, ResultDemand::Used | ResultDemand::UsedProven)
                         }
@@ -658,8 +660,8 @@ impl Session {
                         _ if !keeps_unread => d.vec == ResultDemand::Unused,
                         0 => d.int == ResultDemand::Unused && d.vec == ResultDemand::UsedProven,
                         _ => d.vec == ResultDemand::Unused && d.int == ResultDemand::UsedProven,
-                    },
-                ).map(|(_, d)| d);
+                    })
+                    .map(|(_, d)| d);
                 // Kind demand where the function's own evidence decided nothing.
                 let summary = summaries[f].get().filter(|_| all[f].is_some())?;
                 let kinds = demand::new_kinds(self.abi(), summary, kinds[f]);

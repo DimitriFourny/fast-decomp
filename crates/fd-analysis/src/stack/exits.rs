@@ -172,7 +172,9 @@ pub(crate) fn narrow_exits(
             } else if abi.callee_saved.contains(reg) && holds_entry(func, cfg, value, reg, scratch) {
                 preserved.insert(reg);
                 continue;
-            } else if abi.callee_saved.contains(reg) && reloads_saved(func, cfg, abi, scan, value, reg, scratch) {
+            } else if abi.callee_saved.contains(reg)
+                && reloads_saved(func, cfg, abi, scan, value, reg, scratch)
+            {
                 restored.insert(reg);
             } else {
                 let data = func.inst(value);

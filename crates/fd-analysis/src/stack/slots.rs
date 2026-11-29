@@ -186,7 +186,8 @@ impl Scan {
                     let designates = !matches!(val(inst), Val::Below { .. }) && data.op != Op::ICmp;
                     me.escapes.push(Escape { inst, at: Some((lo, hi)), floor, designates, handed_on });
                 };
-                let escape = |at: Inst, floor: Option<Option<i64>>, me: &mut Self| escape_as(at, floor, false, me);
+                let escape =
+                    |at: Inst, floor: Option<Option<i64>>, me: &mut Self| escape_as(at, floor, false, me);
                 match data.op {
                     Op::Load | Op::Store => {
                         let store = data.op == Op::Store;
@@ -253,14 +254,26 @@ impl Scan {
                             _ => SiteKind::IndirectJump,
                         };
                         if data.op == Op::Call && func.site(site).writes.contains(abi.sp) {
-                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true, handed_on: false });
+                            self.escapes.push(Escape {
+                                inst,
+                                at: None,
+                                floor: None,
+                                designates: true,
+                                handed_on: false,
+                            });
                         }
                         self.sites.push(SiteRec { inst, kind, sp });
                     }
                     Op::Unknown => {
                         let stack = args.iter().any(|&a| val(a).is_stack());
                         if stack || func.site(data.site()).writes.contains(abi.sp) {
-                            self.escapes.push(Escape { inst, at: None, floor: None, designates: true, handed_on: false });
+                            self.escapes.push(Escape {
+                                inst,
+                                at: None,
+                                floor: None,
+                                designates: true,
+                                handed_on: false,
+                            });
                         }
                     }
                     Op::Jump | Op::Branch | Op::Switch => {

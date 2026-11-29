@@ -537,9 +537,9 @@ change; Ghidra 12.2 in parentheses):
 
 | | void or value right | a value printed for `void` | `void` printed for a value |
 | --- | --- | --- | --- |
-| OpenTTD 14.1 (21,915) | 16,771 (76.5 %) → 20,746 (94.7 %) (96 %) | 4,275 → 485 | 869 → 684 |
-| GZDoom 4.7.1 (9,396) | 7,739 (82.4 %) → 8,647 (92.0 %) (98 %) | 1,300 → 413 | 357 → 336 |
-| OpenRCT2 0.5.7 (9,195) | 6,399 (69.6 %) → 8,825 (96.0 %) (99 %) | 2,236 → 280 | 560 → 90 |
+| OpenTTD 14.1 (21,915) | 16,771 (76.5 %) → 20,716 (94.5 %) (96 %) | 4,275 → 522 | 869 → 677 |
+| GZDoom 4.7.1 (9,396) | 7,739 (82.4 %) → 8,633 (91.9 %) (98 %) | 1,300 → 426 | 357 → 337 |
+| OpenRCT2 0.5.7 (9,195) | 6,399 (69.6 %) → 8,825 (96.0 %) (99 %) | 2,236 → 303 | 560 → 67 |
 
 The evidence behind the table, from the same three PDBs (functions by what their returning exits
 hold in `rax`, truth `void` / value): an argument register's entry value 2 / 31,173; a

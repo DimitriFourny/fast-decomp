@@ -193,7 +193,7 @@ pub(crate) fn present(
     if let Some(reg) = own.candidate {
         returned_values(func, cfg, &[reg], &mut s.returned, &mut s.walk);
     }
-    call_results(func, abi, ctx, out, marks, &s.direct, own.candidate, &s.returned);
+    call_results(func, abi, ctx, out, marks, &s.direct, own.candidate.map(|reg| (reg, &s.returned[..])));
     params(func, cfg, abi, ctx, frame, out, marks, forwarded_params, RegSet::EMPTY, summary.reads, s);
     self_calls(func, abi, frame, &s.call_index, out);
     summary.params = shape_of(abi, out);
@@ -1627,13 +1627,15 @@ fn decide_result(
             {
                 by_demand = mine == ResultDemand::Unused;
                 candidate = Some(shape);
-                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
+                shape =
+                    ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
             }
             // Where compilers drop the result nobody reads (`weak_unread_void` off): every caller
             // is known and none can read the register, so what is left there is no result.
             ResultDemand::Unused if !ctx.weak_unread_void && !void_deletes(walk, dead) => {
                 by_demand = true;
-                shape = ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
+                shape =
+                    ResultShape { kind: ResultKind::Void, evidence: Evidence::Likely, weak: false, ..shape };
             }
             // A value set for the caller stays the result when no caller reads it (`return 0;`,
             // a constructor's `this`): the callers' not looking is no evidence against it.
@@ -2151,8 +2153,8 @@ fn call_results(
     out: &mut Interface,
     marks: &Relevance,
     direct: &[u8],
-    candidate: Option<RegId>,
-    returned: &[u8],
+    // The weak candidate's register and what reaches it at a return (`returned_values`).
+    candidate: Option<(RegId, &[u8])>,
 ) {
     for call in &mut out.calls {
         let callee = ctx
@@ -2186,8 +2188,9 @@ fn call_results(
             let semantic = marks.marked(inst, SEMANTIC) || marks.marked(inst, LIKELY);
             let used = semantic || marks.marked(inst, RESULT);
             // Left in a weak candidate's register at a return: this function's callers decide.
-            let to_candidate = candidate == Some(reg)
-                && returned.get(inst.index()).is_some_and(|&m| m & RETURNED != 0);
+            let to_candidate = candidate.is_some_and(|(c, returned)| {
+                c == reg && returned.get(inst.index()).is_some_and(|&m| m & RETURNED != 0)
+            });
             if semantic {
                 call.semantic.insert(reg);
                 // Proven only when an instruction with an effect uses it directly (or through

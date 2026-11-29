@@ -383,7 +383,10 @@ pub(crate) fn write_header(
     let used = [
         (premises.call_frame, "P4/P8(a) calls keep the frame"),
         (premises.compiler_slots, "P8(b) saved-register slots are private"),
-        (premises.reloaded_saves, "P1/P8(b) a callee-saved register reloaded from its save slot holds its entry value"),
+        (
+            premises.reloaded_saves,
+            "P1/P8(b) a callee-saved register reloaded from its save slot holds its entry value",
+        ),
         (premises.escape_floor, "P8(c) escape floor"),
         (premises.protector, "P9 stack protector removed"),
     ];
@@ -748,7 +751,9 @@ pub(crate) fn write_interface(
         // A weak candidate left out (INTERFACE.md section 3, "Set for the caller").
         out.push_str(", ");
         out.push_str(reg_name(reg));
-        out.push_str(" holds a value at every return that nothing sets for a caller and no known caller reads");
+        out.push_str(
+            " holds a value at every return that nothing sets for a caller and no known caller reads",
+        );
     }
     out.push_str(if i.result.from_prototype { ", from the prototype of its name" } else { "" });
     out.push_str("]\n");

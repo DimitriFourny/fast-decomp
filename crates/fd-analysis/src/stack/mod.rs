@@ -204,9 +204,8 @@ fn decide(
             // pointer is not provable (P8(b): the registers are saved before the frame is
             // allocated, and a frame only grows down from there, P8(d)).
             Decision::Saved(reg)
-        } else if live.below_sp.get(i).copied().unwrap_or(true) {
-            Decision::Memory(MemoryReason::BelowCall)
         } else if live.below_shadow.get(i).copied().unwrap_or(true) {
+            // (Below a call's stack pointer, proven or not, or inside its shadow space.)
             Decision::Memory(MemoryReason::BelowCall)
         } else if !any_escape {
             Decision::Promote
