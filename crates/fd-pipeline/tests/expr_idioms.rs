@@ -37,3 +37,14 @@ fn a_byte_argument_prints_as_the_byte_where_the_callee_reads_no_more() {
     let calls = text(&session, &sink, "calls_word");
     assert!(body(&calls).contains("0xffffffffffffff00) | 1"), "{calls}");
 }
+
+#[test]
+fn floating_point_arguments_print_as_floating_point_literals() {
+    let (session, sink) = run();
+    let calls = text(&session, &sink, "calls_scale");
+    // `movss xmm1, [1.0f]`, `movsd xmm1, [64.0]`: the callees read a float and a double.
+    assert!(body(&calls).contains("scale_f(__noarg, 1.0f)"), "{calls}");
+    assert!(body(&calls).contains("scale_d(__noarg, 64.0)"), "{calls}");
+    // A NaN with a payload has no literal: the bits, reinterpreted.
+    assert!(body(&calls).contains("as_f64(0x7ff8000000000123)"), "{calls}");
+}

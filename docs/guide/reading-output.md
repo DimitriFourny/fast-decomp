@@ -172,6 +172,10 @@ A position the callee does not read prints `__noarg`. Results in other registers
 come back through `/*out xmm0*/ &v34` arguments, printed only where the text reads them. A tail
 call is `return f(...);`, or `f(...); return;` in a `void` function.
 
+A constant passed in a floating-point argument register prints as a floating-point literal
+(`f(a1, 1.0f)`, `g(64.0)`), with exactly the constant's bits; a NaN, which has no literal, is
+`as_f64(0x7ff8000000000123)`.
+
 An argument the code wrote only in part (MSVC's `mov r9b, 1` for a `bool`) prints as that part,
 `f(.., 1)`, where the callee reads no more of the register: proven by its summary, or likely by
 its own parameter's width (a callee that passes the register on to code nothing is known about)

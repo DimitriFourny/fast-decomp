@@ -151,6 +151,20 @@ Rules the printer follows:
   representation: where an integer is needed it gets the cast any pointer gets (`v = (uint64_t)"select 1";`).
   So does the value of a call of an import without a fact (its library prototype may return a
   pointer): `v = (uint64_t)calloc(..)`.
+- **Floating-point constants.** A constant wanted as a float (an operand of a float operation)
+  and a constant passed in a vector argument register (`xmm0`–`xmm3` on Win64, `xmm0`–`xmm7` on
+  System V) print as a float literal with exactly its bits: Rust's shortest decimal form, which C
+  reads back to the same value (`1.0f`, `64.0`, `0.1`, `-0.0`, `1e-45f`), `as_f32(0x7fc00001)` /
+  `as_f64(..)` for infinities and NaNs (their payload has no literal). An argument's width is the
+  callee's (the 32 or 64 bits its narrowing reads); a whole 128-bit register is a `float` when only
+  its low 32 bits can be non-zero (`movss`) and a `double` otherwise. So `VTCALL(v, 5)(a1, v2,
+  0x3f800000)` is `VTCALL(v, 5)(a1, v2, 1.0f)`. Compiled: `tests/compile.rs`,
+  `float_literals_have_the_constants_bits` (144 constants at the edges of both widths and random
+  bit patterns, added to an input that is no NaN; every result has the IR's bits). On
+  single-file exports without the PDB, float literals as call arguments went from 148 to 215
+  (OpenTTD), 1,623 to 2,233 (GZDoom), 588 to 781 (OpenRCT2). Left as integers: floats passed on
+  the stack (the register class says nothing there), doubles a variadic call also receives in an
+  integer register, and lane constants (`u128(0x3f8000003f800000, ..)`).
 - **Readability.** `else if` chains; a condition is negated rather than leaving an empty `then`
   arm, comparisons are negated by their inverse (`x < 10`, not `!(x >= 10)`); constants on the
   right; `x - 8` for `x + 0xff..f8`; `a < b == c` and similar mixes get parentheses; switch cases

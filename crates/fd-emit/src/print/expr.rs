@@ -654,19 +654,42 @@ impl Printer<'_> {
         text::hex_digits(self.out, imm);
     }
 
+    /// The bits and width of the float a constant passed in a vector register holds: a 32- or
+    /// 64-bit constant (the low part the callee reads), zero-extended or not; of a whole
+    /// register, a `float` when only the low 32 bits can be set (`movss`), else a `double` when
+    /// only the low 64 can (`movsd`). Other constants (lanes) stay integers.
+    fn float_argument(&self, value: ExprId) -> Option<(u64, u32)> {
+        let ast = self.ast;
+        let mut value = value;
+        if let Expr::Op { op: Op::ZExt, sub, args, .. } = ast.expr(value)
+            && sub.lane().is_scalar()
+        {
+            value = args[0];
+        }
+        let Expr::Const(imm) = ast.expr(value) else { return None };
+        match ast.ty(value).bits() {
+            bits @ (32 | 64) => Some((imm, bits)),
+            128 if imm >> 32 == 0 && imm != 0 => Some((imm, 32)),
+            128 => Some((imm, 64)),
+            _ => None,
+        }
+    }
+
     /// The float whose bits are `imm`, as a literal when it has an exact short one.
     fn float_literal(&mut self, imm: u64, bits: u32) {
         use core::fmt::Write;
+        // Rust's shortest form reads back as the same bits (C rounds a decimal literal
+        // correctly); `-0.0` is the negation of `0.0`, which C keeps signed.
         if bits == 32 {
             let value = f32::from_bits(imm as u32);
-            if value.is_finite() && !(value == 0.0 && value.is_sign_negative()) {
+            if value.is_finite() {
                 write!(self.out, "{value:?}f").ok();
                 return;
             }
             self.out.push_str("as_f32(");
         } else {
             let value = f64::from_bits(imm);
-            if value.is_finite() && !(value == 0.0 && value.is_sign_negative()) {
+            if value.is_finite() {
                 write!(self.out, "{value:?}").ok();
                 return;
             }
@@ -1924,6 +1947,15 @@ impl Printer<'_> {
                     self.expr(arg.value, Want::Arg, Ctx::UNARY);
                     continue;
                 }
+            }
+            // A constant in a vector argument register is a floating-point argument: the
+            // literal with its bits.
+            if arg.reg != NO_REG
+                && self.input.abi.vec_args.contains(&arg.reg)
+                && let Some((imm, bits)) = self.float_argument(arg.value)
+            {
+                self.float_literal(imm, bits);
+                continue;
             }
             // A zero extension needs no cast: the operand's exact value is the same (a `double`
             // in the low lane of a vector register is passed as a `double`).
