@@ -512,8 +512,8 @@ from an entry register the function reads for nothing else would name a register
 declaration lacks); otherwise `__noarg`, as before. Counted (`__noarg` in whole exports, OpenTTD / GZDoom
 / OpenRCT2): 3,327 / 2,579 / 4,664 on `main`, 3,370 / 2,594 / 6,377 after the stack positions the
 callee does not read became `__noarg` (above), 1,219 / 1,641 / 6,092 with this rule (OpenRCT2's
-are mostly stack slots its track-painting functions list and do not read); on `main` 3c7ce5f
-2,903 / 1,516 / 3,665, merged with this branch 860 / 670 / 5,137. Read against the
+are mostly stack slots its track-painting functions list and do not read); on `main` e5af3e1
+2,903 / 1,516 / 3,665, merged with this branch (at calls only) 888 / 685 / 5,142. Read against the
 machine code on OpenTTD (`objdump`, the straight-line code before the call): of the 3,144
 register `__noarg` at calls on `main`, 2,547 had the register written before the call; with the
 rule (before the filter on named values) 482 of 1,028 (446 a copy or load of a value the IR
@@ -556,8 +556,8 @@ too many, and the `__unset(` printed):
 | the store that reaches the call (STACK.md section 5), unread slots, relative positions | 147,118 / 2,659 / 317; 433 | 66,196 / 1,089 / 645; 518 | 120,319 / 2,380 / 654; 4,101 |
 | further stack arguments after a list that reaches the stack | 147,282 / 2,490 / 322 | 66,233 / 1,048 / 649 | 120,362 / 2,334 / 657 |
 | a slot's content, a tail call's own incoming argument and its parameter | 147,326 / 2,442 / 326; 22 | 66,274 / 1,007 / 649; 122 | 120,391 / 2,296 / 666; 46 |
-| `main` 3c7ce5f (after `expr-idioms`) | 147,347 / 2,659 / 86; 746 | 66,607 / 1,089 / 233; 901 | 120,783 / 2,386 / 190; 7,391 |
-| this branch merged with it | 147,555 / 2,442 / 95; 22 | 66,685 / 1,007 / 237; 122 | 120,855 / 2,301 / 203; 46 |
+| `main` e5af3e1 (after `expr-idioms`, `classes-plain`) | 147,347 / 2,659 / 86; 746 | 66,607 / 1,089 / 233; 901 | 120,783 / 2,386 / 190; 7,391 |
+| this branch merged with it (unread positions at calls only) | 147,559 / 2,438 / 95; 22 | 66,687 / 1,005 / 237; 122 | 120,855 / 2,301 / 203; 46 |
 
 The further stack arguments, measured against the prototypes before the rule was chosen: printed
 after any list (the register positions in between `__noarg`), 2,093 / 799 / 2,034 too few and
