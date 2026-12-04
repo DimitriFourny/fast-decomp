@@ -168,7 +168,10 @@ Rules the printer follows:
 - **Readability.** `else if` chains; a condition is negated rather than leaving an empty `then`
   arm, comparisons are negated by their inverse (`x < 10`, not `!(x >= 10)`); constants on the
   right; `x - 8` for `x + 0xff..f8`; `a < b == c` and similar mixes get parentheses; switch cases
-  sorted by value, `case 1: case 2:` grouped, values in the selector's signedness.
+  sorted by value, `case 1: case 2:` grouped, values in the selector's signedness; a normalised
+  switch selector (`sub(x, C)` / `add(x, -C)`, optionally zero-extended) is unshifted back to `x`
+  with each case label shifted by `+C` modulo `x`'s width whenever every case fits in that width
+  and `x` is still live unchanged at the switch.
 
 ### Helpers (`fd_prelude.h`)
 
