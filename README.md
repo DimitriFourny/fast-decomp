@@ -228,6 +228,23 @@ decompiler thread on OpenTTD. Method, caveats and every other measure:
   functions named for more toolsets; exception handlers shown in their function; x87 and
   AVX-512; dozens of architectures; a GUI and a debugger.
 
+## Compared with IDA Pro 9.3
+
+IDA Professional 9.3 + Hex-Rays 9.3.0.260213 parallelized across 16 `idat` workers (1× `-P`
+uncompressed `.i64` auto-analysis + 16 disjoint `decompile_many` shards) against `fast-decomp
+export --single-file` (release build, 32 threads) on the same stripped Windows x64 PE binaries
+(Ryzen 9 9950X3D, 16c/32t, 64 GB RAM):
+
+| Binary | IDA Pro 9.3 (16 workers) | fast-decomp | Speedup |
+| --- | --- | --- | ---: |
+| Ninja 1.12.1 (MSVC) | 8.2 s, 2.1 GB | 0.34 s, 117 MB | **24×** |
+| SQLite 3.54.1 (MSVC) | 106 s, 3.5 GB | 0.56 s, 328 MB | **188×** |
+| OpenTTD 14.1 (MSVC) | 149 s, 9.4 GB | 1.66 s, 581 MB | **90×** |
+
+Standard single-process IDA Pro 9.3 took 19.4 s on Ninja (56× slower). Method, phase breakdowns,
+matched-function quality metrics, and where Hex-Rays is ahead (tighter C expressions, `for`
+loops, array indexing, type libraries, GUI/multi-arch): [BENCHMARK-IDA.md](docs/BENCHMARK-IDA.md).
+
 ## Limits
 
 - x86-64 only. x87, MMX and AVX-512 instructions are explicit `__unknown(...)` effects.
