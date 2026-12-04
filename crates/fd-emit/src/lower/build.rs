@@ -1116,8 +1116,9 @@ impl Lower<'_, '_> {
         self.block_stmts(head, out);
         let Some(term) = func.terminator(head) else { return };
         let va = func.inst_va(term);
-        let value = self.use_expr(func.args(term)[0]);
+        let sel_ir = func.args(term)[0];
         let default_edge = func.succ_edges(term).next_back();
+        let (value, case_offset, case_mask) = self.switch_selector(head, term, sel_ir, default_edge);
         let inner = Ctx { breakable: node, ..ctx };
 
         // Cases in layout order, grouped into runs that fall through.
@@ -1132,7 +1133,10 @@ impl Lower<'_, '_> {
                 if Some(edge) == default_edge {
                     default = true;
                 } else {
-                    self.t.value_stack.push(func.edge(edge).case);
+                    let raw = func.edge(edge).case;
+                    let mapped =
+                        if case_offset != 0 { raw.wrapping_add(case_offset) & case_mask } else { raw };
+                    self.t.value_stack.push(mapped);
                 }
             }
             self.t.value_stack[value_base..].sort_unstable();
@@ -1180,6 +1184,199 @@ impl Lower<'_, '_> {
         self.t.case_groups.truncate(group_base);
         self.t.case_stack.truncate(case_base);
         self.push(out, Stmt::Switch { value, cases }, va);
+    }
+
+    /// Lowers a switch's selector, unshifting a normalised `sub(x, C)` / `add(x, -C)` (optionally
+    /// zero-extended) back to `x` and returning `(selector_expr, case_offset, mask)`.
+    ///
+    /// For any width `w` in `{8, 16, 32, 64}` with `mask = 2^w - 1`, `zext(sub_w(x, C)) == k` is
+    /// equivalent to `x == (k + C) & mask` whenever every case value `k` fits in `w` bits.
+    fn switch_selector(
+        &mut self,
+        head: Block,
+        term: Inst,
+        sel_ir: Inst,
+        default_edge: Option<Edge>,
+    ) -> (ExprId, u64, u64) {
+        let func = self.func;
+        if let Some((x_ir, offset, mask)) = self.try_unshift_switch(head, term, sel_ir, default_edge) {
+            let value = self.use_expr(x_ir);
+            debug_assert_eq!(self.ast.ty(value).bits(), func.ty(x_ir).bits());
+            return (value, offset, mask);
+        }
+        (self.use_expr(sel_ir), 0, u64::MAX)
+    }
+
+    fn try_unshift_switch(
+        &self,
+        head: Block,
+        term: Inst,
+        sel_ir: Inst,
+        default_edge: Option<Edge>,
+    ) -> Option<(Inst, u64, u64)> {
+        let func = self.func;
+        // Walk any zero-extension chain down to the shifted selector, tracking whether the whole
+        // chain is evaluated inline at `term`.
+        let mut inner = sel_ir;
+        let mut all_inline = matches!(self.t.class[inner], Class::Inline | Class::Cast);
+        while func.op(inner) == Op::ZExt && func.inst(inner).lane().is_scalar() {
+            inner = func.args(inner)[0];
+            all_inline &= matches!(self.t.class[inner], Class::Inline | Class::Cast);
+        }
+
+        let data = func.inst(inner);
+        if !data.lane().is_scalar() {
+            return None;
+        }
+        let bits = data.ty.bits();
+        if !matches!(bits, 8 | 16 | 32 | 64) {
+            return None;
+        }
+        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+
+        let args = func.args(inner);
+        let (x_ir, offset) = match data.op {
+            Op::Sub if func.op(args[1]) == Op::Const => (args[0], func.inst(args[1]).imm() & mask),
+            Op::Add if func.op(args[1]) == Op::Const => {
+                (args[0], 0u64.wrapping_sub(func.inst(args[1]).imm()) & mask)
+            }
+            Op::Add if func.op(args[0]) == Op::Const => {
+                (args[1], 0u64.wrapping_sub(func.inst(args[0]).imm()) & mask)
+            }
+            _ => return None,
+        };
+        if offset == 0 || func.ty(x_ir) != data.ty {
+            return None;
+        }
+
+        // Every non-default case must fit in `w` bits so the bijection holds on Z / 2^w Z.
+        for edge in func.succ_edges(term) {
+            if Some(edge) != default_edge && func.edge(edge).case > mask {
+                return None;
+            }
+        }
+
+        // Resolve the underlying variable of `inst` when `inst` is a variable or an alias.
+        let var_of = |inst: Inst| -> Option<VarId> {
+            let c = self.t.class[inst];
+            if c.is_variable() {
+                self.t.var[inst].expand()
+            } else if c == Class::Alias {
+                let first = self.t.first_entry.get(func.inst(inst).reg().index()).copied()?;
+                self.t.var[first].expand()
+            } else {
+                None
+            }
+        };
+
+        // Ensure `use_expr(x_ir)` preserves the exact `w`-bit type (not narrowed).
+        let x_var = var_of(x_ir);
+        if let Some(var) = x_var
+            && self.ast.vars[var].ty != data.ty
+        {
+            return None;
+        }
+
+        if all_inline {
+            // `inner` is evaluated right here at `term`, so `x_ir` is a strict subexpression of it.
+            return Some((x_ir, offset, mask));
+        }
+
+        // Otherwise `inner` was materialized as a variable (typically shared with a range guard in
+        // the predecessor block). Unshifting is sound when `x_ir` is a variable—or a pure
+        // truncation of one—whose variable is not overwritten on the path from `inner` to `term`.
+        let (base_ir, var) = if let Some(var) = x_var {
+            (x_ir, var)
+        } else if matches!(self.t.class[x_ir], Class::Inline | Class::Cast)
+            && func.op(x_ir) == Op::Trunc
+            && func.inst(x_ir).lane().is_scalar()
+        {
+            let base_ir = func.args(x_ir)[0];
+            let var = var_of(base_ir)?;
+            if self.ast.vars[var].ty.bits() < bits {
+                return None;
+            }
+            (base_ir, var)
+        } else {
+            return None;
+        };
+        if self.var_unchanged_to_switch(inner, var, base_ir, head, term) {
+            Some((x_ir, offset, mask))
+        } else {
+            None
+        }
+    }
+
+    /// Whether `var` (holding `x_ir`) is not overwritten between `from_inst` and `term` in `head`.
+    fn var_unchanged_to_switch(
+        &self,
+        from_inst: Inst,
+        var: VarId,
+        x_ir: Inst,
+        head: Block,
+        term: Inst,
+    ) -> bool {
+        let func = self.func;
+        let Some(from_block) = func.inst_block(from_inst) else { return false };
+
+        let writes_var = |inst: Inst| self.t.class[inst].is_variable() && self.t.var[inst] == var;
+
+        if from_block == head {
+            let mut after = false;
+            for inst in func.block_insts(head) {
+                if inst == term {
+                    return after;
+                }
+                if after && writes_var(inst) {
+                    return false;
+                }
+                if inst == from_inst {
+                    after = true;
+                }
+            }
+            return false;
+        }
+
+        // Single-predecessor guard block -> switch head.
+        let preds = self.cfg.preds(head);
+        if preds.len() != 1 || preds[0] != from_block {
+            return false;
+        }
+
+        // No instruction after `from_inst` in `from_block` writes `var`.
+        let mut after = false;
+        for inst in func.block_insts(from_block) {
+            if after && writes_var(inst) {
+                return false;
+            }
+            if inst == from_inst {
+                after = true;
+            }
+        }
+        if !after {
+            return false;
+        }
+
+        // No incoming edge copy into `head` overwrites `var` with a different value.
+        for &edge in self.cfg.pred_edges(head) {
+            let edge_args = func.edge_args(edge);
+            for (idx, param) in func.block_params(head).enumerate() {
+                if writes_var(param) && edge_args.get(idx).copied() != Some(x_ir) {
+                    return false;
+                }
+            }
+        }
+
+        // No non-parameter instruction before `term` in `head` writes `var`.
+        for inst in func.block_insts(head) {
+            if inst == term {
+                return true;
+            }
+            if func.op(inst) != Op::Param && writes_var(inst) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether control cannot fall out of the end of `body`.

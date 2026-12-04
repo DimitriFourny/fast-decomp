@@ -2144,3 +2144,161 @@ b3(v8:64):
     let text = support::emit_with(ir, &plain, &fd_emit::NoNames, EmitOptions::default());
     assert!(text.contains("struct Circle *v1;") || text.contains("struct Rect *v1;"), "{text}");
 }
+
+/// A switch on a zero-extended shifted selector (`zext(sub(x, C))`, including when `sub(x, C)` is
+/// shared with the range guard in the predecessor block) unshifts back to `switch (x)` with the
+/// original case values.
+#[test]
+fn switch_unshifts_normalised_selector() {
+    // Pattern 1: sub(x, 100) shared with a range guard in b0 -> switch on zext(sub) in b1.
+    check(
+        r#"func @0x1400 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:16 = trunc v0
+  v2:16 = const 100
+  v3:16 = sub v1, v2
+  v4:16 = const 2
+  v5:1 = ugt v3, v4
+  branch v5, b5, b1
+b1:
+  v6:64 = zext v3
+  switch v6, 0 => b2, 1 => b3, 2 => b4, default => b5
+b2:
+  v7:64 = const 10
+  return [r0=v7]
+b3:
+  v8:64 = const 20
+  return [r0=v8]
+b4:
+  v9:64 = const 30
+  return [r0=v9]
+b5:
+  v10:64 = const 0
+  return [r0=v10]
+}"#,
+        r#"// 0x1400 sub_1400
+uint64_t sub_1400(uint64_t r1)
+{
+    uint16_t v1;
+
+    v1 = (uint16_t)r1 - 100;
+    if (v1 > 2) {
+        return /*r0*/ 0;
+    }
+    switch ((uint16_t)r1) {
+    case 100:
+        return /*r0*/ 10;
+    case 101:
+        return /*r0*/ 20;
+    case 102:
+        return /*r0*/ 30;
+    }
+    return /*r0*/ 0;
+}
+"#,
+    );
+
+    // Pattern 2: inline add(x, 5) == sub(x, -5) in 32-bit signed arithmetic.
+    let ir_add = r#"func @0x1410 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = trunc v0
+  v2:32 = const 5
+  v3:32 = add v1, v2
+  v4:64 = zext v3
+  switch v4, 0 => b1, 5 => b2, 6 => b3, default => b4
+b1:
+  v5:64 = const 1
+  return [r0=v5]
+b2:
+  v6:64 = const 2
+  return [r0=v6]
+b3:
+  v7:64 = const 3
+  return [r0=v7]
+b4:
+  v8:64 = const 0
+  return [r0=v8]
+}"#;
+    let text_add = support::emit(ir_add);
+    assert!(text_add.contains("switch ((uint32_t)r1)"), "{text_add}");
+    assert!(text_add.contains("case 0:"), "{text_add}");
+    assert!(text_add.contains("case 1:"), "{text_add}");
+    assert!(text_add.contains("case 0xfffffffb:"), "{text_add}");
+
+    // Pattern 3: unshifting unlocks enum names on the original selector.
+    let ir_enum = r#"func @0x1420 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = trunc v0
+  v2:32 = const 10
+  v3:32 = sub v1, v2
+  v4:64 = zext v3
+  switch v4, 0 => b1, 2 => b2, default => b3
+b1:
+  v5:64 = const 1
+  return [r0=v5]
+b2:
+  v6:64 = const 2
+  return [r0=v6]
+b3:
+  v7:64 = const 0
+  return [r0=v7]
+}"#;
+    let enum_items = [(10, "KIND_A"), (12, "KIND_B")];
+    let enums = [EnumFact { values: &enum_items, flags: false }];
+    let params = [ParamFact {
+        loc: ParamLoc::Reg(R1),
+        ty: Some(TypeHint::Int { bits: 32, signed: false }),
+        name: Some("kind"),
+        likely: false,
+    }];
+    let facts = Facts {
+        params: Some(&params),
+        result: Some(ResultFact { regs: &[R0], ty: None, bits: 0, likely: false }),
+        enums: &enums,
+        enum_inputs: &[(R1, 0)],
+        ..Facts::default()
+    };
+    let text_enum = support::emit_with(ir_enum, &facts, &fd_emit::NoNames, EmitOptions::default());
+    assert!(text_enum.contains("switch (kind)"), "{text_enum}");
+    assert!(text_enum.contains("case KIND_A:"), "{text_enum}");
+    assert!(text_enum.contains("case KIND_B:"), "{text_enum}");
+}
+
+/// Unshifting must not read `x`'s variable when another value coalesced into it overwrites it
+/// between `sub(x, C)` and `switch`.
+#[test]
+fn switch_does_not_unshift_when_base_variable_is_overwritten() {
+    let ir = r#"func @0x1430 isa=test form=ssa {
+b0:
+  v0:64 = entryreg r1
+  v1:32 = trunc v0
+  v2:32 = const 10
+  v3:32 = sub v1, v2
+  v4:32 = const 2
+  v5:1 = ugt v3, v4
+  v6:32 = const 99
+  branch v5, b5, b1(v6)
+b1(v7:32):
+  v8:64 = zext v3
+  switch v8, 0 => b2, 1 => b3, 2 => b4, default => b5
+b2:
+  v9:64 = zext v7
+  return [r0=v9]
+b3:
+  v10:64 = const 20
+  return [r0=v10]
+b4:
+  v11:64 = const 30
+  return [r0=v11]
+b5:
+  v12:64 = const 0
+  return [r0=v12]
+}"#;
+    // `support::emit` runs `check_ast` against the IR across random inputs, catching any stale
+    // variable read if `v7` coalesced with `v1`.
+    let text = support::emit(ir);
+    assert!(text.contains("switch ("), "{text}");
+}
