@@ -16,14 +16,19 @@ auto-analysis once with `-P` (uncompressed `.i64`, skipping zlib compression), c
 per shard, and runs **16 parallel `idat` workers** over disjoint `uvalvec_t` function subsets.
 Peak memory is measured with a shared Windows Job Object covering all concurrent processes.
 
-| Binary | Size | IDA Pro 9.3 (16 parallel workers): wall, peak RSS, funcs | fast-decomp (`release`, 32t): wall (median of 3), peak RSS, funcs | Speedup (vs 16w IDA) |
-| --- | ---: | --- | --- | ---: |
-| Ninja 1.12.1 (`ninja.exe`, MSVC) | 0.54 MB | 8.19 s, 2.1 GB, 1,105 | 0.34 s, 117 MB, 2,115 | **24×** |
-| SQLite 3.54.1 (`sqlite3.exe`, MSVC) | 4.10 MB | 105.88 s, 3.5 GB, 9,091 | 0.56 s, 328 MB, 12,633 | **188×** |
-| OpenTTD 14.1 (`openttd.exe`, MSVC) | 14.41 MB | 148.76 s, 9.4 GB, 85,248 | 1.66 s, 581 MB, 112,486 | **90×** |
+| Binary | fast-decomp | IDA Pro 9.3 (16w) | IDA Pro 9.3 (1w) |
+| --- | ---: | ---: | ---: |
+| Ninja 1.12.1 (`ninja.exe`, 0.54 MB) | 0.34 s | 8.19 s (24×) | 19.37 s (56×) |
+| SQLite 3.54.1 (`sqlite3.exe`, 4.10 MB) | 0.56 s | 105.88 s (188×) | — |
+| OpenTTD 14.1 (`openttd.exe`, 14.41 MB) | 1.66 s | 148.76 s (90×) | — |
 
-For reference, standard **single-process** IDA Pro 9.3 (`idat -A -c` + `decompile_many`, excluding
-IDB save via `DBFL_KILL`) took **19.37 s** on `ninja.exe` (56× slower than fast-decomp).
+Peak memory and functions decompiled:
+
+| Binary | fast-decomp RAM | IDA 16w RAM | fast-decomp funcs | IDA 16w funcs |
+| --- | ---: | ---: | ---: | ---: |
+| `ninja.exe` | 117 MB | 2.1 GB (18×) | 2,115 | 1,105 |
+| `sqlite3.exe` | 328 MB | 3.5 GB (11×) | 12,633 | 9,091 |
+| `openttd.exe` | 581 MB | 9.4 GB (16×) | 112,486 | 85,248 |
 
 ### Phase breakdown (16-worker IDA vs fast-decomp)
 

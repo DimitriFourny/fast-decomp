@@ -235,11 +235,11 @@ uncompressed `.i64` auto-analysis + 16 disjoint `decompile_many` shards) against
 export --single-file` (release build, 32 threads) on the same stripped Windows x64 PE binaries
 (Ryzen 9 9950X3D, 16c/32t, 64 GB RAM):
 
-| Binary | IDA Pro 9.3 (16 workers) | fast-decomp | Speedup |
-| --- | --- | --- | ---: |
-| Ninja 1.12.1 (MSVC) | 8.2 s, 2.1 GB | 0.34 s, 117 MB | **24×** |
-| SQLite 3.54.1 (MSVC) | 106 s, 3.5 GB | 0.56 s, 328 MB | **188×** |
-| OpenTTD 14.1 (MSVC) | 149 s, 9.4 GB | 1.66 s, 581 MB | **90×** |
+| Binary | fast-decomp | IDA Pro 9.3 (16w) |
+| --- | ---: | ---: |
+| Ninja 1.12.1 (MSVC) | 0.34 s | 8.19 s (24×) |
+| SQLite 3.54.1 (MSVC) | 0.56 s | 105.88 s (188×) |
+| OpenTTD 14.1 (MSVC) | 1.66 s | 148.76 s (90×) |
 
 Standard single-process IDA Pro 9.3 took 19.4 s on Ninja (56× slower). Method, phase breakdowns,
 matched-function quality metrics, and where Hex-Rays is ahead (tighter C expressions, `for`
